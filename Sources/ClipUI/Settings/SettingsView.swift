@@ -468,21 +468,7 @@ private struct SettingsCard<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let title {
-                HStack(spacing: 8) {
-                    if let icon {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(iconColor.gradient)
-                                .frame(width: 22, height: 22)
-                            Image(systemName: icon)
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(.white)
-                        }
-                    }
-                    Text(title)
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(.primary)
-                }
+                header(title)
             }
             content
         }
@@ -497,6 +483,25 @@ private struct SettingsCard<Content: View>: View {
                 .strokeBorder(colorScheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.07), lineWidth: 1)
         )
         .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.20 : 0.04), radius: 6, y: 2)
+    }
+
+    // 单独推断标题视图，避免 SwiftUI 在同一个表达式里展开标题和泛型内容。
+    private func header(_ title: String) -> some View {
+        HStack(spacing: 8) {
+            if let icon {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(iconColor.gradient)
+                        .frame(width: 22, height: 22)
+                    Image(systemName: icon)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+            }
+            Text(title)
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(.primary)
+        }
     }
 }
 
