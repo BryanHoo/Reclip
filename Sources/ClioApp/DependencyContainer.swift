@@ -74,6 +74,7 @@ final class DependencyContainer {
         self.statusBarController = StatusBarController(
             privacyGuard: privacyGuard,
             storage: storage,
+            isVisible: initialSettings.showMenuBarIcon,
             onToggleShelf: { [weak shelf] in
                 shelf?.toggle()
             },
@@ -133,6 +134,7 @@ final class DependencyContainer {
             Task { @MainActor in
                 shelf?.setHideFromScreenCapture(updated.hideFromScreenCapture)
                 guard let self else { return }
+                self.statusBarController.setVisible(self.settingsStore.current.showMenuBarIcon)
                 if self.activeDeduplicationPolicy != newDedupPolicy {
                     self.activeDeduplicationPolicy = newDedupPolicy
                     DispatchQueue.global(qos: .utility).async {

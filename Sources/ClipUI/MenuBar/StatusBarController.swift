@@ -15,6 +15,7 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
     public init(
         privacyGuard: PrivacyGuard,
         storage: any ClipStorageProtocol,
+        isVisible: Bool = true,
         onToggleShelf: @escaping () -> Void,
         onOpenSettings: @escaping () -> Void,
         onHistoryCleared: @escaping () -> Void
@@ -27,10 +28,16 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
         self.onHistoryCleared = onHistoryCleared
         super.init()
 
+        statusItem.isVisible = isVisible
         updateIcon()
         let menu = NSMenu()
         menu.delegate = self
         statusItem.menu = menu
+    }
+
+    public func setVisible(_ isVisible: Bool) {
+        guard statusItem.isVisible != isVisible else { return }
+        statusItem.isVisible = isVisible
     }
 
     public func updateIcon() {

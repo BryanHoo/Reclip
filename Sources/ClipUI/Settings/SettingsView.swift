@@ -19,6 +19,7 @@ final class SettingsViewModel: ObservableObject {
     @Published var moveToTopOnPaste: Bool
     @Published var pasteDelayMs: Double
     @Published var hideFromScreenCapture: Bool
+    @Published var showMenuBarIcon: Bool
     @Published var ignoredBundleIDs: [String]
     @Published var newBundleIDInput: String = ""
     @Published var toggleShelfHotKey: HotKeyCombo
@@ -62,6 +63,7 @@ final class SettingsViewModel: ObservableObject {
         self.moveToTopOnPaste = s.moveToTopOnPaste
         self.pasteDelayMs = Double(s.pasteDelayMilliseconds)
         self.hideFromScreenCapture = s.hideFromScreenCapture
+        self.showMenuBarIcon = s.showMenuBarIcon
         self.ignoredBundleIDs = s.ignoredBundleIDs.sorted()
         self.toggleShelfHotKey = s.toggleShelfHotKey
         self.dedupStrategy = s.deduplicationPolicy.strategy
@@ -82,10 +84,12 @@ final class SettingsViewModel: ObservableObject {
         let days: Int? = maxAgeDays == 0 ? nil : maxAgeDays
         let moveTop = moveToTopOnPaste
         let delay = Int(pasteDelayMs.rounded())
+        let showIcon = showMenuBarIcon
         settingsStore.update { s in
             s.retentionPolicy = RetentionPolicy(maxItemCount: count, maxAgeDays: days)
             s.moveToTopOnPaste = moveTop
             s.pasteDelayMilliseconds = delay
+            s.showMenuBarIcon = showIcon
         }
     }
 
@@ -701,7 +705,7 @@ struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("登录 macOS 时自动启动 Clio")
                             .font(.system(size: 13, weight: .medium))
-                        Text("常驻顶部菜单栏，随时按 \(viewModel.toggleShelfHotKey.displayString) 呼出")
+                        Text("登录后即可按 \(viewModel.toggleShelfHotKey.displayString) 呼出剪贴板面板")
                             .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
                     }
@@ -719,6 +723,22 @@ struct SettingsView: View {
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                 }
+
+                Divider().opacity(0.4)
+
+                Toggle(isOn: $viewModel.showMenuBarIcon) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("在菜单栏显示 Clio 图标")
+                            .font(.system(size: 13, weight: .medium))
+                        Text("隐藏后可按 \(viewModel.toggleShelfHotKey.displayString) 呼出面板，再从「更多」打开偏好设置。")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .toggleStyle(.switch)
+                .accessibilityLabel("在菜单栏显示 Clio 图标")
+                .onChange(of: viewModel.showMenuBarIcon) { _, _ in viewModel.saveGeneralSettings() }
             }
 
             SettingsCard(title: "历史保留策略", icon: "clock.arrow.circlepath", iconColor: Color(red: 0.49, green: 0.23, blue: 0.93)) {

@@ -30,6 +30,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         container?.stopServices()
     }
 
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard let container, !container.settingsStore.current.showMenuBarIcon else { return true }
+        // 图标隐藏后，从 Finder 再次打开 Clio 可直接进入设置，即使全局快捷键不可用。
+        container.settingsWindowController.show()
+        return false
+    }
+
     /// Install a standard Edit menu so Cmd+A / Cmd+C / Cmd+V / Cmd+X / Cmd+Z work natively
     /// in NSSearchField and all Settings text inputs even in LSUIElement accessory mode.
     private func installStandardEditMenu() {

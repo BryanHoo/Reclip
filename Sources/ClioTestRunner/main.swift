@@ -88,6 +88,26 @@ func makeTextPNG(text: String) -> Data {
 // MARK: - Test Cases
 
 let tests: [(name: String, body: () throws -> Void)] = [
+    ("SettingsStore: menu bar icon defaults to visible and persists changes", {
+        let suiteName = "ClioTestRunner.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
+            throw AssertionError(message: "无法创建临时设置域")
+        }
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let key = "com.clio.settings.v1"
+        defaults.set(Data(#"{"pasteDelayMilliseconds":150}"#.utf8), forKey: key)
+
+        let store = SettingsStore(defaults: defaults)
+        try assertEqual(store.current.pasteDelayMilliseconds, 150, "保留旧版设置")
+        try assertTrue(store.current.showMenuBarIcon, "旧版设置默认显示图标")
+        store.update { $0.showMenuBarIcon = false }
+
+        let reloaded = SettingsStore(defaults: defaults)
+        try assertEqual(reloaded.current.showMenuBarIcon, false, "重新加载后保持隐藏")
+        reloaded.update { $0.showMenuBarIcon = true }
+        try assertTrue(SettingsStore(defaults: defaults).current.showMenuBarIcon, "重新加载后保持显示")
+    }),
     ("PrivacyGuard: concealed, transient, 1Password, internal & blacklist", {
         let g = PrivacyGuard(ignoredBundleIDs: ["com.1password.1password", "com.apple.Passwords"])
         try assertTrue(g.shouldIgnore(pasteboardTypes: ["public.utf8-plain-text", "org.nspasteboard.ConcealedType"], sourceBundleID: "com.apple.Safari"))
