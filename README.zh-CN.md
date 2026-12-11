@@ -57,7 +57,9 @@ Reclip 是一个独立维护的开源 fork。
 
 ## 直接下载安装（macOS 14.0+，Apple Silicon）
 
-从 [GitHub Releases](https://github.com/BryanHoo/Reclip/releases) 下载 `Reclip-<version>-arm64.dmg`。打开磁盘映像，将 **Reclip.app** 拖入**应用程序**，然后从应用程序中启动。如果还没有安装包，可以[从源码编译](#从源码编译)。
+从 [GitHub 最新版本](https://github.com/BryanHoo/Reclip/releases/latest) 下载已签名并公证的 `Reclip-<version>-arm64.dmg`。打开磁盘映像，将 **Reclip.app** 拖入**应用程序**，然后启动。
+
+从 Clio 升级时，Reclip 会读取原有的本地剪贴板历史和看板。各版本的改动见[更新日志](CHANGELOG.md)。
 
 ## 从源码编译
 
