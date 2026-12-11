@@ -42,14 +42,14 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
 
     public func updateIcon() {
         guard let button = statusItem.button else { return }
-        let image = Self.makeClioMenuBarIcon(paused: privacyGuard.isPaused)
+        let image = Self.makeMenuBarIcon(paused: privacyGuard.isPaused)
         image.isTemplate = true
         button.image = image
         button.alphaValue = privacyGuard.isPaused ? 0.50 : 1.0
     }
 
-    /// Custom vector template icon matching Clio's layered-cards brand identity (18x18pt, crisp on Retina).
-    private static func makeClioMenuBarIcon(paused: Bool) -> NSImage {
+    /// Custom vector template icon matching the layered-cards app icon (18x18pt, crisp on Retina).
+    private static func makeMenuBarIcon(paused: Bool) -> NSImage {
         let size = NSSize(width: 18, height: 18)
         let image = NSImage(size: size, flipped: false) { _ in
             NSColor.black.setStroke()
@@ -63,7 +63,7 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
             backPath.line(to: NSPoint(x: 12.5, y: 15.2))
             backPath.stroke()
 
-            // Middle card edge (slightly wider, creating Clio's signature stepped fan)
+            // Middle card edge (slightly wider, creating the stepped fan)
             let midPath = NSBezierPath()
             midPath.lineWidth = 1.4
             midPath.lineCapStyle = .round
@@ -102,7 +102,7 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
         menu.removeAllItems()
         updateIcon()
 
-        let openItem = NSMenuItem(title: "打开 Clio", action: #selector(handleToggleShelf), keyEquivalent: "V")
+        let openItem = NSMenuItem(title: "打开 \(ClioConstants.appName)", action: #selector(handleToggleShelf), keyEquivalent: "V")
         openItem.keyEquivalentModifierMask = [.command, .shift]
         openItem.target = self
         menu.addItem(openItem)
@@ -152,7 +152,7 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
 
         menu.addItem(.separator())
 
-        let quitItem = NSMenuItem(title: "退出 Clio", action: #selector(handleQuit), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: "退出 \(ClioConstants.appName)", action: #selector(handleQuit), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
     }

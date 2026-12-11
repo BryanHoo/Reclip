@@ -1,29 +1,29 @@
 <p align="center">
-  <img src="Assets/logo.png" width="120" height="120" alt="Clio App Icon" />
+  <img src="Assets/logo.png" width="120" height="120" alt="Reclip 应用图标" />
 </p>
 
-<h1 align="center">Clio</h1>
+<h1 align="center">Reclip</h1>
 
 <p align="center">
   使用 Swift、AppKit 与 SwiftUI 打造的原生 macOS 剪贴板管理器。
 </p>
 
 <p align="center">
-  <a href="https://github.com/21nak/Clio/releases/latest"><strong>下载最新版本</strong></a> ·
+  <a href="https://github.com/BryanHoo/Reclip/releases"><strong>版本发布</strong></a> ·
   <a href="README.md">English</a> ·
   <strong>简体中文</strong>
 </p>
 
-> **Clio**（取名自希腊神话中的记忆女神）将你的剪贴板历史、图片、链接、文件、色值与永久看板收纳在屏幕底部的磨砂玻璃横向卡片台中，键盘优先、随唤随贴。
+> **Reclip** 将你的剪贴板历史、图片、链接、文件、色值与永久看板收纳在屏幕底部的磨砂玻璃横向卡片台中，键盘优先、随唤随贴。
 
-*Clio 是一个独立的开源项目，与任何商业剪贴板软件无关联。*
+Reclip 是一个独立维护的开源 fork。
 
 <p align="center">
-  <img src="Assets/preview-overview.png" alt="Clio 底部液态玻璃横向卡片台全景" width="100%" />
+  <img src="Assets/preview-overview.png" alt="Reclip 底部液态玻璃横向卡片台全景" width="100%" />
 </p>
 
 <p align="center">
-  <img src="Assets/preview-demo.gif" alt="Clio 看板切换与即时搜索演示" width="100%" />
+  <img src="Assets/preview-demo.gif" alt="Reclip 看板切换与搜索结果演示" width="100%" />
 </p>
 
 ---
@@ -42,7 +42,7 @@
 
 | 快捷键 | 功能说明 |
 | :--- | :--- |
-| `⇧⌘V` *（可在设置中自定义）* | 唤起 / 收起 Clio 底部卡片台 |
+| `⇧⌘V` *（可在设置中自定义）* | 唤起 / 收起 Reclip 底部卡片台 |
 | `←` / `→` | 左右切换选中卡片 |
 | `⌃A` / `⌃E` *（或 `⌘←` / `⌘→`）* | 跳转到第一张 / 最后一张卡片 |
 | `Enter` | 直接粘贴选中卡片（保留原格式） |
@@ -57,39 +57,32 @@
 
 ## 直接下载安装（macOS 14.0+，Apple Silicon）
 
-前往 **[GitHub Releases](https://github.com/21nak/Clio/releases/latest)** 下载最新的 `.dmg` 或 `.zip`，将 **Clio.app** 拖入 `/Applications`，首次打开前在终端执行一次以下命令移除未公证应用的隔离属性：
-
-```bash
-xattr -cr /Applications/Clio.app
-open /Applications/Clio.app
-```
+从 [GitHub Releases](https://github.com/BryanHoo/Reclip/releases) 下载 `Reclip-<version>-arm64.dmg`。打开磁盘映像，将 **Reclip.app** 拖入**应用程序**，然后从应用程序中启动。如果还没有安装包，可以[从源码编译](#从源码编译)。
 
 ## 从源码编译
 
-无需安装完整版 Xcode，仅需 Swift Command Line Tools（Swift 6.0+）即可构建：
+请使用包含 Swift 6 和 macOS 26 或更新 SDK 的 Xcode 或 Command Line Tools。
 
 ```bash
 # 运行测试套件
 ./scripts/run-tests.sh
 
-# 编译并打包签名 build/Clio.app
+# 编译并打包签名 build/Reclip.app
 ./scripts/bundle-app.sh --release
 
 # 安装到 /Applications 并启动
-ditto build/Clio.app /Applications/Clio.app
-open /Applications/Clio.app
+ditto build/Reclip.app /Applications/Reclip.app
+open /Applications/Reclip.app
 ```
 
 ### 辅助功能权限（用于回车直接粘贴）
 
-如需支持选中卡片后自动向目标应用发送 `⌘V` 直接粘贴，请在系统设置中授予 **Clio** 权限：
+如需支持选中卡片后自动向目标应用发送 `⌘V` 直接粘贴，请在系统设置中授予 **Reclip** 权限：
 **系统设置 → 隐私与安全性 → 辅助功能**。
-
-*（如果是下载的未公证/自签名构建包，首次打开前可执行一次 `xattr -cr /Applications/Clio.app` 移除隔离属性。）*
 
 ## 致谢
 
-感谢 [LINUX DO](https://linux.do/) 社区的支持。
+感谢原项目贡献者和 [LINUX DO](https://linux.do/) 社区的支持。
 
 ## 开源协议
 

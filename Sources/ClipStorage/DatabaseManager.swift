@@ -10,7 +10,8 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
 
     public static func defaultBaseDirectory() -> URL {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        return appSupport.appendingPathComponent(ClioConstants.appName, isDirectory: true)
+        // 沿用原数据目录，改名后仍可读取已有剪贴板历史和看板。
+        return appSupport.appendingPathComponent("Clio", isDirectory: true)
     }
 
     public init(baseDirectory: URL = DatabaseManager.defaultBaseDirectory()) throws {
@@ -1131,7 +1132,7 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
 
     public func exportBackup(to zipURL: URL) throws {
         let fm = FileManager.default
-        let stagingDir = fm.temporaryDirectory.appendingPathComponent("ClioBackup-\(UUID().uuidString)", isDirectory: true)
+        let stagingDir = fm.temporaryDirectory.appendingPathComponent("ReclipBackup-\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: stagingDir, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: stagingDir) }
 
@@ -1165,7 +1166,7 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
 
     public func importBackup(from zipURL: URL) throws -> BackupImportReport {
         let fm = FileManager.default
-        let stagingDir = fm.temporaryDirectory.appendingPathComponent("ClioRestore-\(UUID().uuidString)", isDirectory: true)
+        let stagingDir = fm.temporaryDirectory.appendingPathComponent("ReclipRestore-\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: stagingDir, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: stagingDir) }
 
@@ -1183,7 +1184,7 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
         let srcDBURL = stagingDir.appendingPathComponent("clio.sqlite")
         guard fm.fileExists(atPath: srcDBURL.path) else {
             throw NSError(domain: "ClioBackup", code: 2, userInfo: [
-                NSLocalizedDescriptionKey: "备份包中未找到 clio.sqlite"
+                NSLocalizedDescriptionKey: "备份包中缺少剪贴板数据库"
             ])
         }
 

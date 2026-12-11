@@ -2,13 +2,13 @@
 import PackageDescription
 
 let package = Package(
-    name: "Clio",
+    name: "Reclip",
     platforms: [
         .macOS(.v14)
     ],
     products: [
-        .executable(name: "Clio", targets: ["ClioApp"]),
-        .executable(name: "ClioTestRunner", targets: ["ClioTestRunner"]),
+        .executable(name: "Reclip", targets: ["ReclipApp"]),
+        .executable(name: "ReclipTestRunner", targets: ["ReclipTestRunner"]),
         .library(name: "ClipCore", targets: ["ClipCore"]),
         .library(name: "ClipStorage", targets: ["ClipStorage"]),
         .library(name: "ClipCapture", targets: ["ClipCapture"]),
@@ -59,7 +59,7 @@ let package = Package(
             path: "Sources/ClipUI"
         ),
         .executableTarget(
-            name: "ClioApp",
+            name: "ReclipApp",
             dependencies: [
                 "ClipCore",
                 "ClipStorage",
@@ -67,27 +67,27 @@ let package = Package(
                 "ClipEnrichment",
                 "ClipUI"
             ],
-            path: "Sources/ClioApp"
+            path: "Sources/ReclipApp"
         ),
         .executableTarget(
-            name: "ClioTestRunner",
+            name: "ReclipTestRunner",
             dependencies: [
                 "ClipCore",
                 "ClipStorage",
                 "ClipCapture",
                 "ClipEnrichment"
             ],
-            path: "Sources/ClioTestRunner"
+            path: "Sources/ReclipTestRunner"
         ),
         .testTarget(
-            name: "ClioTests",
+            name: "ReclipTests",
             dependencies: [
                 "ClipCore",
                 "ClipStorage",
                 "ClipCapture",
                 "ClipEnrichment"
             ],
-            path: "Tests/ClioTests"
+            path: "Tests/ReclipTests"
         )
     ]
 )

@@ -175,7 +175,7 @@ final class SettingsViewModel: ObservableObject {
             loginItemMessage = launchAtLogin ? "已启用开机自启" : "已关闭开机自启"
         } catch {
             launchAtLogin = (SMAppService.mainApp.status == .enabled)
-            loginItemMessage = "设置失败（请确保 Clio.app 位于 /Applications）：\(error.localizedDescription)"
+            loginItemMessage = "设置失败（请确保 \(ClioConstants.appName).app 位于 /Applications）：\(error.localizedDescription)"
         }
     }
 
@@ -261,10 +261,10 @@ final class SettingsViewModel: ObservableObject {
 
     func exportBackup() {
         let panel = NSSavePanel()
-        panel.title = "导出 Clio 数据备份"
+        panel.title = "导出 \(ClioConstants.appName) 数据备份"
         let df = DateFormatter()
         df.dateFormat = "yyyyMMdd-HHmmss"
-        panel.nameFieldStringValue = "Clio-Backup-\(df.string(from: Date())).zip"
+        panel.nameFieldStringValue = "\(ClioConstants.appName)-Backup-\(df.string(from: Date())).zip"
         panel.allowedContentTypes = [.zip]
         guard panel.runModal() == .OK, let url = panel.url else { return }
 
@@ -278,7 +278,7 @@ final class SettingsViewModel: ObservableObject {
 
     func importBackup() {
         let panel = NSOpenPanel()
-        panel.title = "导入 Clio 数据备份 (.zip)"
+        panel.title = "导入 \(ClioConstants.appName) 数据备份 (.zip)"
         panel.allowedContentTypes = [.zip]
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
@@ -443,7 +443,7 @@ private struct SettingsGlassBackdrop: NSViewRepresentable {
     func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
 }
 
-// MARK: - Reusable Clio Setting Card & Keycap Components
+// MARK: - Reusable Setting Card & Keycap Components
 
 private struct SettingsCard<Content: View>: View {
     let title: String?
@@ -592,7 +592,7 @@ struct SettingsView: View {
                 .ignoresSafeArea()
 
             VStack(spacing: 0) {
-                // Unified Clio Header Bar (Brand Logo + Frosted Pill Tabs)
+                // Unified Settings Header Bar (Brand Logo + Frosted Pill Tabs)
                 headerBar
                     .padding(.top, 28)
                     .padding(.horizontal, 20)
@@ -644,7 +644,7 @@ struct SettingsView: View {
                         .frame(width: 34, height: 34)
                 }
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("Clio")
+                    Text(ClioConstants.appName)
                         .font(.system(size: 15, weight: .bold))
                     Text("剪贴板偏好设置")
                         .font(.system(size: 11))
@@ -654,7 +654,7 @@ struct SettingsView: View {
 
             Spacer()
 
-            // Frosted pill navigation matching the Clio shelf tab bar
+            // Frosted pill navigation matching the shelf tab bar
             HStack(spacing: 3) {
                 ForEach(SettingsTab.allCases) { tab in
                     let isSelected = (viewModel.selectedTab == tab)
@@ -703,7 +703,7 @@ struct SettingsView: View {
             SettingsCard(title: "启动与系统集成", icon: "power", iconColor: Color(red: 0.18, green: 0.42, blue: 0.90)) {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("登录 macOS 时自动启动 Clio")
+                        Text("登录 macOS 时自动启动 \(ClioConstants.appName)")
                             .font(.system(size: 13, weight: .medium))
                         Text("登录后即可按 \(viewModel.toggleShelfHotKey.displayString) 呼出剪贴板面板")
                             .font(.system(size: 11.5))
@@ -728,7 +728,7 @@ struct SettingsView: View {
 
                 Toggle(isOn: $viewModel.showMenuBarIcon) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("在菜单栏显示 Clio 图标")
+                        Text("在菜单栏显示 \(ClioConstants.appName) 图标")
                             .font(.system(size: 13, weight: .medium))
                         Text("隐藏后可按 \(viewModel.toggleShelfHotKey.displayString) 呼出面板，再从「更多」打开偏好设置。")
                             .font(.system(size: 11.5))
@@ -737,7 +737,7 @@ struct SettingsView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .toggleStyle(.switch)
-                .accessibilityLabel("在菜单栏显示 Clio 图标")
+                .accessibilityLabel("在菜单栏显示 \(ClioConstants.appName) 图标")
                 .onChange(of: viewModel.showMenuBarIcon) { _, _ in viewModel.saveGeneralSettings() }
             }
 
@@ -1088,7 +1088,7 @@ struct SettingsView: View {
             SettingsCard(title: "全局唤起快捷键", icon: "keyboard.fill", iconColor: Color(red: 0.49, green: 0.23, blue: 0.93)) {
                 HStack(alignment: .center) {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("呼出 / 收起 Clio 悬浮条")
+                        Text("呼出 / 收起 \(ClioConstants.appName) 悬浮条")
                             .font(.system(size: 13.5, weight: .semibold))
                         Text("在任意应用中按下此组合键即可唤起剪贴板，修改后立即生效")
                             .font(.system(size: 11.5))
@@ -1168,7 +1168,7 @@ struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("录屏与会议共享时自动隐藏悬浮条")
                             .font(.system(size: 13, weight: .medium))
-                        Text("开启后 CleanShot、Zoom、飞书投屏均无法捕获 Clio 窗口")
+                        Text("开启后 CleanShot、Zoom、飞书投屏均无法捕获 \(ClioConstants.appName) 窗口")
                             .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
                     }

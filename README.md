@@ -1,29 +1,29 @@
 <p align="center">
-  <img src="Assets/logo.png" width="120" height="120" alt="Clio App Icon" />
+  <img src="Assets/logo.png" width="120" height="120" alt="Reclip App Icon" />
 </p>
 
-<h1 align="center">Clio</h1>
+<h1 align="center">Reclip</h1>
 
 <p align="center">
   A native macOS clipboard manager built with Swift, AppKit, and SwiftUI.
 </p>
 
 <p align="center">
-  <a href="https://github.com/21nak/Clio/releases/latest"><strong>Download Latest Release</strong></a> ·
+  <a href="https://github.com/BryanHoo/Reclip/releases"><strong>Releases</strong></a> ·
   <strong>English</strong> ·
   <a href="README.zh-CN.md">简体中文</a>
 </p>
 
-> **Clio** (named after the Muse of Memory) keeps your clipboard history, images, links, files, colors, and permanent Pinboards in a fast, keyboard-first horizontal glass shelf at the bottom of your screen.
+> **Reclip** keeps your clipboard history, images, links, files, colors, and permanent Pinboards in a fast, keyboard-first horizontal glass shelf at the bottom of your screen.
 
-*Clio is an independent open-source project and is not affiliated with any commercial clipboard software.*
+Reclip is an independently maintained open-source fork.
 
 <p align="center">
-  <img src="Assets/preview-overview.png" alt="Clio Liquid Glass bottom clipboard shelf overview" width="100%" />
+  <img src="Assets/preview-overview.png" alt="Reclip Liquid Glass bottom clipboard shelf overview" width="100%" />
 </p>
 
 <p align="center">
-  <img src="Assets/preview-demo.gif" alt="Clio Pinboards switching and instant search demo" width="100%" />
+  <img src="Assets/preview-demo.gif" alt="Reclip Pinboard switching and search results" width="100%" />
 </p>
 
 ---
@@ -42,7 +42,7 @@
 
 | Shortcut | Action |
 | :--- | :--- |
-| `⇧⌘V` *(customizable)* | Show / hide Clio shelf |
+| `⇧⌘V` *(customizable)* | Show / hide Reclip shelf |
 | `←` / `→` | Navigate cards |
 | `⌃A` / `⌃E` *(or `⌘←` / `⌘→`)* | Jump to first / last card |
 | `Enter` | Paste selected item (original format) |
@@ -57,39 +57,32 @@
 
 ## Download & Install (macOS 14.0+, Apple Silicon)
 
-Download the latest `.dmg` or `.zip` from **[GitHub Releases](https://github.com/21nak/Clio/releases/latest)**, drag **Clio.app** into `/Applications`, and run once in Terminal to remove the macOS quarantine flag for self-signed builds:
-
-```bash
-xattr -cr /Applications/Clio.app
-open /Applications/Clio.app
-```
+Download `Reclip-<version>-arm64.dmg` from [GitHub Releases](https://github.com/BryanHoo/Reclip/releases). Open the disk image, drag **Reclip.app** into **Applications**, then launch it from there. If no package is available, [build Reclip from source](#build-from-source).
 
 ## Build from Source
 
-No full Xcode installation is required — Swift Command Line Tools (Swift 6.0+) is sufficient:
+Use Xcode or Command Line Tools with Swift 6 and the macOS 26 SDK or newer.
 
 ```bash
 # Run the test suite
 ./scripts/run-tests.sh
 
-# Build and assemble build/Clio.app
+# Build and assemble build/Reclip.app
 ./scripts/bundle-app.sh --release
 
 # Install to /Applications
-ditto build/Clio.app /Applications/Clio.app
-open /Applications/Clio.app
+ditto build/Reclip.app /Applications/Reclip.app
+open /Applications/Reclip.app
 ```
 
 ### Accessibility Permission (for Direct Paste)
 
-To enable automatic `⌘V` direct pasting into other apps, grant **Clio** permission in:
+To enable automatic `⌘V` direct pasting into other apps, grant **Reclip** permission in:
 **System Settings → Privacy & Security → Accessibility**.
-
-*(For downloaded unsigned/self-signed builds, remove the quarantine attribute once with `xattr -cr /Applications/Clio.app`.)*
 
 ## Acknowledgments
 
-Thanks to the [LINUX DO](https://linux.do/) community for its support.
+Thanks to the original contributors and the [LINUX DO](https://linux.do/) community.
 
 ## License
 

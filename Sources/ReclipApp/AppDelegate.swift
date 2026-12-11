@@ -1,5 +1,6 @@
 import AppKit
 import ClipCapture
+import ClipCore
 import ClipUI
 import Foundation
 
@@ -18,7 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             container.startServices()
         } catch {
             let alert = NSAlert()
-            alert.messageText = "Clio 启动失败"
+            alert.messageText = "\(ClioConstants.appName) 启动失败"
             alert.informativeText = "初始化本地存储引擎时出错：\(error.localizedDescription)"
             alert.alertStyle = .critical
             alert.runModal()
@@ -32,7 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         guard let container, !container.settingsStore.current.showMenuBarIcon else { return true }
-        // 图标隐藏后，从 Finder 再次打开 Clio 可直接进入设置，即使全局快捷键不可用。
+        // 图标隐藏后，从 Finder 再次打开 Reclip 可直接进入设置，即使全局快捷键不可用。
         container.settingsWindowController.show()
         return false
     }

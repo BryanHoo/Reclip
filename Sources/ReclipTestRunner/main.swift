@@ -89,7 +89,7 @@ func makeTextPNG(text: String) -> Data {
 
 let tests: [(name: String, body: () throws -> Void)] = [
     ("SettingsStore: menu bar icon defaults to visible and persists changes", {
-        let suiteName = "ClioTestRunner.\(UUID().uuidString)"
+        let suiteName = "ReclipTestRunner.\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: suiteName) else {
             throw AssertionError(message: "无法创建临时设置域")
         }
@@ -659,7 +659,7 @@ var passed = 0
 var failed = 0
 let start = Date()
 
-print("==> Running ClioTestRunner (\(tests.count) tests)...")
+print("==> Running ReclipTestRunner (\(tests.count) tests)...")
 for test in tests {
     let t0 = Date()
     do {

@@ -69,7 +69,7 @@ public final class QuickLookController: NSObject, @preconcurrency QLPreviewPanel
         }
 
         let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("ClioQuickLook", isDirectory: true)
+            .appendingPathComponent("ReclipQuickLook", isDirectory: true)
         try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
 
         // 2. Image: materialize full resolution representation

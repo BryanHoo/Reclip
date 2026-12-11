@@ -841,7 +841,7 @@ public final class ShelfWindowController: NSObject {
                     ToastHUD.shared.show(message: "已复制到剪贴板", duration: 1.4)
                 case .copiedOnlyAccessibilityDenied:
                     ToastHUD.shared.show(
-                        message: "已复制（辅助功能未生效：若刚更新过 App，请在系统设置辅助功能中移除并重新添加 Clio）",
+                        message: "已复制（辅助功能未生效：若刚更新过 App，请在系统设置辅助功能中移除并重新添加 \(ClioConstants.appName)）",
                         duration: 3.6
                     )
                 case .failed(let msg):

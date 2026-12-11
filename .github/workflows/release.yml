@@ -1,0 +1,142 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to publish (leave blank for a test build)
+        required: false
+        type: string
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-26
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+    steps:
+      - name: Validate release tag
+        if: env.RELEASE_TAG != ''
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9]+([.-][a-zA-Z0-9]+)*)?$ ]]; then
+            echo 'Expected a release tag such as v0.1.0 or v0.1.0-beta.1.' >&2
+            exit 1
+          fi
+
+      - name: Checkout release commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.sha }}
+          persist-credentials: false
+
+      - name: Test and build Reclip
+        run: |
+          ./scripts/run-tests.sh
+          ./scripts/bundle-app.sh --release
+          # 以应用包声明的版本为准，避免发布标签与安装后的版本不一致。
+          version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' build/Reclip.app/Contents/Info.plist)"
+          if [[ -n "$RELEASE_TAG" && "${RELEASE_TAG%%-*}" != "v${version}" ]]; then
+            echo "Release tag ${RELEASE_TAG} does not match app version ${version}." >&2
+            exit 1
+          fi
+          echo "DMG_NAME=Reclip-${RELEASE_TAG:-v${version}}-arm64.dmg" >> "$GITHUB_ENV"
+
+      - name: Sign app and create distribution disk image
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          : "${APPLE_CERTIFICATE:?Missing APPLE_CERTIFICATE}"
+          : "${APPLE_CERTIFICATE_PASSWORD:?Missing APPLE_CERTIFICATE_PASSWORD}"
+          : "${APPLE_SIGNING_IDENTITY:?Missing APPLE_SIGNING_IDENTITY}"
+          umask 077
+          certificate="$RUNNER_TEMP/reclip-signing.p12"
+          keychain="$RUNNER_TEMP/reclip-signing.keychain-db"
+          password="$(openssl rand -hex 32)"
+          # 签名只使用本次任务的钥匙串。步骤退出时清理私钥文件和钥匙串。
+          trap 'rm -f "$certificate"; security delete-keychain "$keychain" >/dev/null 2>&1 || true' EXIT
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$certificate"
+          security create-keychain -p "$password" "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$certificate" -f pkcs12 -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
+
+          app=build/Reclip.app
+          codesign --force --options runtime --timestamp --keychain "$keychain" --sign "$APPLE_SIGNING_IDENTITY" "$app"
+          codesign --verify --deep --strict "$app"
+
+          staging="$RUNNER_TEMP/reclip-dmg"
+          mkdir "$staging"
+          ditto "$app" "$staging/Reclip.app"
+          ln -s /Applications "$staging/Applications"
+          dmg="build/$DMG_NAME"
+          hdiutil create -volname Reclip -srcfolder "$staging" -format UDZO "$dmg"
+          codesign --timestamp --identifier com.clio.app.dmg --keychain "$keychain" --sign "$APPLE_SIGNING_IDENTITY" "$dmg"
+
+      - name: Notarize and verify disk image
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          : "${APPLE_ID:?Missing APPLE_ID}"
+          : "${APPLE_PASSWORD:?Missing APPLE_PASSWORD}"
+          : "${APPLE_TEAM_ID:?Missing APPLE_TEAM_ID}"
+          dmg="build/$DMG_NAME"
+          xcrun notarytool submit "$dmg" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait --timeout 30m
+          xcrun stapler staple "$dmg"
+          xcrun stapler validate "$dmg"
+          spctl --assess --type open --context context:primary-signature --verbose=2 "$dmg"
+
+      - name: Upload test disk image
+        if: env.RELEASE_TAG == ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: build/${{ env.DMG_NAME }}
+          archive: false
+          if-no-files-found: error
+
+      - name: Publish GitHub release
+        if: env.RELEASE_TAG != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # 发布前重新确认远端标签仍指向实际打包的提交。
+          git fetch --force origin "refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
+          test "$(git rev-parse "refs/tags/${RELEASE_TAG}^{commit}")" = "$(git rev-parse HEAD)"
+
+          dmg="build/$DMG_NAME"
+          release_state="$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" || release_state=missing
+          case "$release_state" in
+            missing)
+              prerelease=false
+              if [[ "$RELEASE_TAG" == *-* ]]; then
+                prerelease=true
+              fi
+              gh release create "$RELEASE_TAG" "$dmg" --verify-tag --title "Reclip ${RELEASE_TAG}" --generate-notes --prerelease="$prerelease"
+              ;;
+            true)
+              gh release upload "$RELEASE_TAG" "$dmg" --clobber
+              gh release edit "$RELEASE_TAG" --draft=false
+              ;;
+            false)
+              assets="$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name')"
+              if ! grep -Fxq "${dmg##*/}" <<< "$assets"; then
+                gh release upload "$RELEASE_TAG" "$dmg"
+              fi
+              ;;
+          esac

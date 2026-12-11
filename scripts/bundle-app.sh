@@ -13,17 +13,17 @@ else
   exit 1
 fi
 
-echo "==> Building Clio ($CONFIG)..."
+echo "==> Building Reclip ($CONFIG)..."
 cd "$ROOT_DIR"
 swift build -c "$CONFIG"
 
-BIN_PATH="$(swift build -c "$CONFIG" --show-bin-path)/Clio"
+BIN_PATH="$(swift build -c "$CONFIG" --show-bin-path)/Reclip"
 if [[ ! -f "$BIN_PATH" ]]; then
   echo "Error: compiled binary not found at $BIN_PATH" >&2
   exit 1
 fi
 
-APP_DIR="$ROOT_DIR/build/Clio.app"
+APP_DIR="$ROOT_DIR/build/Reclip.app"
 CONTENTS_DIR="$APP_DIR/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 RESOURCES_DIR="$CONTENTS_DIR/Resources"
@@ -32,8 +32,9 @@ echo "==> Assembling $APP_DIR..."
 rm -rf "$APP_DIR"
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 
-cp "$BIN_PATH" "$MACOS_DIR/Clio"
-chmod +x "$MACOS_DIR/Clio"
+cp "$BIN_PATH" "$MACOS_DIR/Reclip"
+chmod +x "$MACOS_DIR/Reclip"
+cp "$ROOT_DIR/LICENSE" "$RESOURCES_DIR/LICENSE"
 
 if [[ -f "$ROOT_DIR/Assets/AppIcon.icns" ]]; then
   cp "$ROOT_DIR/Assets/AppIcon.icns" "$RESOURCES_DIR/AppIcon.icns"
@@ -47,9 +48,9 @@ cat > "$CONTENTS_DIR/Info.plist" <<'PLIST'
     <key>CFBundleDevelopmentRegion</key>
     <string>zh_CN</string>
     <key>CFBundleDisplayName</key>
-    <string>Clio</string>
+    <string>Reclip</string>
     <key>CFBundleExecutable</key>
-    <string>Clio</string>
+    <string>Reclip</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
@@ -57,13 +58,13 @@ cat > "$CONTENTS_DIR/Info.plist" <<'PLIST'
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>Clio</string>
+    <string>Reclip</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.1.0</string>
+    <string>0.1.0</string>
     <key>CFBundleVersion</key>
-    <string>2</string>
+    <string>1</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSUIElement</key>
@@ -76,7 +77,7 @@ cat > "$CONTENTS_DIR/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-SIGN_IDENTITY="${CLIO_SIGN_IDENTITY:-Clio Local Dev}"
+SIGN_IDENTITY="${RECLIP_SIGN_IDENTITY:-${CLIO_SIGN_IDENTITY:-Reclip Local Dev}}"
 if security find-identity -p codesigning 2>/dev/null | grep -Fq "\"$SIGN_IDENTITY\""; then
   echo "==> Code signing $APP_DIR with fixed identity \"$SIGN_IDENTITY\" (preserves Accessibility TCC across rebuilds)..."
   codesign --force --deep --sign "$SIGN_IDENTITY" "$APP_DIR"

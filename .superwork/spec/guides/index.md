@@ -1,10 +1,10 @@
-# Clio 工程规范
+# Reclip 工程规范
 
-Clio 是一个 SwiftPM 包，使用 Swift 6 工具链，最低运行版本为 macOS 14。[Package.swift](../../../Package.swift)
+Reclip 是一个 SwiftPM 包，使用 Swift 6 工具链，最低运行版本为 macOS 14。[Package.swift](../../../Package.swift)
 
 | 范围 | Swift target | 规范 |
 | --- | --- | --- |
-| macOS 界面与应用装配 | `ClioApp`、`ClipUI` | [界面](../frontend/index.md) |
+| macOS 界面与应用装配 | `ReclipApp`、`ClipUI` | [界面](../frontend/index.md) |
 | 本地剪贴板服务与存储 | `ClipCapture`、`ClipStorage`、`ClipEnrichment` | [本地服务](../backend/index.md) |
 | 共享模型、服务协议与键盘路由 | `ClipCore` | [共享层](../shared/index.md) |
 
@@ -17,5 +17,5 @@ Clio 是一个 SwiftPM 包，使用 Swift 6 工具链，最低运行版本为 ma
 
 ## 验证入口
 
-- `./scripts/run-tests.sh` 运行 `ClioTestRunner`。[测试脚本](../../../scripts/run-tests.sh)
-- `swift build --product Clio` 编译应用可执行产品。[产品定义](../../../Package.swift)
+- `./scripts/run-tests.sh` 运行 `ReclipTestRunner`。[测试脚本](../../../scripts/run-tests.sh)
+- `swift build --product Reclip` 编译应用可执行产品。[产品定义](../../../Package.swift)

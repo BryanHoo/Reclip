@@ -25,7 +25,7 @@ public final class LinkMetadataWorker: LinkMetadataServiceProtocol, @unchecked S
         config.timeoutIntervalForRequest = 6
         config.timeoutIntervalForResource = 8
         config.httpAdditionalHeaders = [
-            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) Clio/1.0"
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) \(ClioConstants.appName)/1.0"
         ]
         self.session = URLSession(configuration: config)
     }

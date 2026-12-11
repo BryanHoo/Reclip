@@ -54,7 +54,7 @@ public final class PasteExecutor: @unchecked Sendable {
             return
         }
 
-        // Release Clio activation immediately so the target app regains keyboard focus cleanly
+        // Release app activation immediately so the target app regains keyboard focus cleanly
         if NSApplication.shared.isActive {
             NSApplication.shared.deactivate()
         }

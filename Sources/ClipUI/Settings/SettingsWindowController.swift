@@ -33,7 +33,7 @@ public final class SettingsWindowController {
         )
         let hosting = NSHostingController(rootView: SettingsView(viewModel: vm))
         let win = NSWindow(contentViewController: hosting)
-        win.title = "Clio 偏好设置"
+        win.title = "\(ClioConstants.appName) 偏好设置"
         win.titleVisibility = .hidden
         win.titlebarAppearsTransparent = true
         win.styleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
