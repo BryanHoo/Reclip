@@ -67,18 +67,15 @@ jobs:
           certificate="$RUNNER_TEMP/reclip-signing.p12"
           keychain="$RUNNER_TEMP/reclip-signing.keychain-db"
           developer_id_ca="$RUNNER_TEMP/DeveloperIDCA.cer"
-          developer_id_g2_ca="$RUNNER_TEMP/DeveloperIDG2CA.cer"
           password="$(openssl rand -hex 32)"
           # 签名只使用本次任务的钥匙串。步骤退出时清理私钥文件和钥匙串。
-          trap 'rm -f "$certificate" "$developer_id_ca" "$developer_id_g2_ca"; security delete-keychain "$keychain" >/dev/null 2>&1 || true' EXIT
+          trap 'rm -f "$certificate" "$developer_id_ca"; security delete-keychain "$keychain" >/dev/null 2>&1 || true' EXIT
           printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$certificate"
           security create-keychain -p "$password" "$keychain"
           security unlock-keychain -p "$password" "$keychain"
-          # 托管运行器未必预装签发 Developer ID 的中间证书，先补齐证书链。
-          curl -fsSL --retry 3 -o "$developer_id_ca" https://www.apple.com/certificateauthority/DeveloperIDCA.cer
-          curl -fsSL --retry 3 -o "$developer_id_g2_ca" https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer
+          # 现有 Developer ID 证书由 G1 签发，托管运行器需要此中间证书才能验证签名身份。
+          curl -fsSL --retry 3 -o "$developer_id_ca" https://developer.apple.com/certificationauthority/DeveloperIDCA.cer
           security import "$developer_id_ca" -k "$keychain"
-          security import "$developer_id_g2_ca" -k "$keychain"
           security import "$certificate" -f pkcs12 -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
           security list-keychains -d user -s "$keychain"
