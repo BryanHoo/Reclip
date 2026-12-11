@@ -466,26 +466,28 @@ private struct SettingsCard<Content: View>: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        // 先确定各层的类型，避免 Swift 同时推断泛型内容与修饰器重载。
+        let stack = VStack(alignment: .leading, spacing: 12) {
             if let title {
                 header(title)
             }
             content
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(colorScheme == .dark ? Color.white.opacity(0.065) : Color.white.opacity(0.82))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(colorScheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.07), lineWidth: 1)
-        )
-        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.20 : 0.04), radius: 6, y: 2)
+        let isDark = colorScheme == .dark
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        let background = shape.fill(Color.white.opacity(isDark ? 0.065 : 0.82))
+        let borderColor = isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.07)
+        let border = shape.strokeBorder(borderColor, lineWidth: 1)
+        let shadowColor = Color.black.opacity(isDark ? 0.20 : 0.04)
+
+        return stack
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(background)
+            .overlay(border)
+            .shadow(color: shadowColor, radius: 6, y: 2)
     }
 
-    // 单独推断标题视图，避免 SwiftUI 在同一个表达式里展开标题和泛型内容。
     private func header(_ title: String) -> some View {
         HStack(spacing: 8) {
             if let icon {
