@@ -13,6 +13,6 @@ Reclip 的首个正式版本。Reclip 是基于 Clio 独立维护的原生 macOS
 
 ### 安装与升级
 
-适用于 **Apple Silicon Mac，macOS 14 或更新版本**。打开经 Developer ID 签名和 Apple 公证的 DMG，将 **Reclip.app** 拖入**应用程序**后启动。
+适用于搭载 Apple 芯片且运行 macOS 14 或更新版本的 Mac。下载并打开 DMG，将 **Reclip.app** 拖入**应用程序**，然后启动。
 
 从 Clio 升级时，Reclip 会读取原有的本地剪贴板历史和看板。要使用直贴，请在**系统设置 → 隐私与安全性 → 辅助功能**中授权 Reclip。

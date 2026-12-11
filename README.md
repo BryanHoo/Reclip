@@ -57,7 +57,7 @@ Reclip is an independently maintained open-source fork.
 
 ## Download & Install (macOS 14.0+, Apple Silicon)
 
-Download the signed and notarized `Reclip-<version>-arm64.dmg` from the [latest GitHub release](https://github.com/BryanHoo/Reclip/releases/latest). Open the disk image, drag **Reclip.app** into **Applications**, then launch it from there.
+Download `Reclip-<version>-arm64.dmg` from the [latest GitHub release](https://github.com/BryanHoo/Reclip/releases/latest). Open the disk image, drag **Reclip.app** into **Applications**, then launch it from there.
 
 If you're upgrading from Clio, Reclip reads your existing local clipboard history and Pinboards. The [changelog](CHANGELOG.md) lists the changes in each release.
 
