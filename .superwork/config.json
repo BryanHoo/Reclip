@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 2,
+  "packageManager": "swiftpm",
+  "packages": [
+    {
+      "name": "root",
+      "layers": ["frontend", "backend", "shared"]
+    }
+  ],
+  "artifactPaths": {
+    "designs": ".superwork/prd",
+    "plans": ".superwork/plans",
+    "specs": ".superwork/spec"
+  },
+  "verification": [
+    "./scripts/run-tests.sh",
+    "swift build --product Clio"
+  ]
+}
