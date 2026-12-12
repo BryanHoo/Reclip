@@ -58,6 +58,7 @@ final class DependencyContainer {
             pasteExecutor: pasteExecutor
         )
         self.shelfController.setHideFromScreenCapture(initialSettings.hideFromScreenCapture)
+        self.shelfController.showPasteFlipAnimation = initialSettings.showPasteFlipAnimation
 
         let shelf = self.shelfController
         self.settingsWindowController = SettingsWindowController(
@@ -133,6 +134,7 @@ final class DependencyContainer {
             let newDedupPolicy = updated.deduplicationPolicy
             Task { @MainActor in
                 shelf?.setHideFromScreenCapture(updated.hideFromScreenCapture)
+                shelf?.showPasteFlipAnimation = updated.showPasteFlipAnimation
                 guard let self else { return }
                 self.statusBarController.setVisible(self.settingsStore.current.showMenuBarIcon)
                 if self.activeDeduplicationPolicy != newDedupPolicy {

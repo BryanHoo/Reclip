@@ -17,6 +17,7 @@ final class SettingsViewModel: ObservableObject {
     @Published var maxItemCount: Int // 0 = unlimited
     @Published var maxAgeDays: Int   // 0 = forever
     @Published var moveToTopOnPaste: Bool
+    @Published var showPasteFlipAnimation: Bool
     @Published var pasteDelayMs: Double
     @Published var hideFromScreenCapture: Bool
     @Published var showMenuBarIcon: Bool
@@ -61,6 +62,7 @@ final class SettingsViewModel: ObservableObject {
         self.maxItemCount = s.retentionPolicy.maxItemCount ?? 0
         self.maxAgeDays = s.retentionPolicy.maxAgeDays ?? 0
         self.moveToTopOnPaste = s.moveToTopOnPaste
+        self.showPasteFlipAnimation = s.showPasteFlipAnimation
         self.pasteDelayMs = Double(s.pasteDelayMilliseconds)
         self.hideFromScreenCapture = s.hideFromScreenCapture
         self.showMenuBarIcon = s.showMenuBarIcon
@@ -83,11 +85,13 @@ final class SettingsViewModel: ObservableObject {
         let count: Int? = maxItemCount == 0 ? nil : maxItemCount
         let days: Int? = maxAgeDays == 0 ? nil : maxAgeDays
         let moveTop = moveToTopOnPaste
+        let showFlip = showPasteFlipAnimation
         let delay = Int(pasteDelayMs.rounded())
         let showIcon = showMenuBarIcon
         settingsStore.update { s in
             s.retentionPolicy = RetentionPolicy(maxItemCount: count, maxAgeDays: days)
             s.moveToTopOnPaste = moveTop
+            s.showPasteFlipAnimation = showFlip
             s.pasteDelayMilliseconds = delay
             s.showMenuBarIcon = showIcon
         }
@@ -801,6 +805,16 @@ struct SettingsView: View {
                         .toggleStyle(.switch)
                         .onChange(of: viewModel.moveToTopOnPaste) { _, _ in viewModel.saveGeneralSettings() }
                 }
+
+                Divider().opacity(0.4)
+
+                Toggle(isOn: $viewModel.showPasteFlipAnimation) {
+                    Text("粘贴时播放卡片翻转动画")
+                        .font(.system(size: 13, weight: .medium))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .toggleStyle(.switch)
+                .onChange(of: viewModel.showPasteFlipAnimation) { _, _ in viewModel.saveGeneralSettings() }
 
                 Divider().opacity(0.4)
 

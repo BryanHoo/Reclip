@@ -108,6 +108,25 @@ let tests: [(name: String, body: () throws -> Void)] = [
         reloaded.update { $0.showMenuBarIcon = true }
         try assertTrue(SettingsStore(defaults: defaults).current.showMenuBarIcon, "重新加载后保持显示")
     }),
+    ("SettingsStore: paste flip animation defaults to enabled and persists changes", {
+        let suiteName = "ReclipTestRunner.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
+            throw AssertionError(message: "无法创建临时设置域")
+        }
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        try assertTrue(SettingsStore(defaults: defaults).current.showPasteFlipAnimation, "新安装默认开启翻转动画")
+        defaults.set(Data(#"{"pasteDelayMilliseconds":150}"#.utf8), forKey: "com.clio.settings.v1")
+        let store = SettingsStore(defaults: defaults)
+        try assertTrue(store.current.showPasteFlipAnimation, "旧版设置默认开启翻转动画")
+        try assertEqual(store.current.pasteDelayMilliseconds, 150, "保留旧版粘贴延迟")
+        store.update { $0.showPasteFlipAnimation = false }
+
+        let reloaded = SettingsStore(defaults: defaults)
+        try assertEqual(reloaded.current.showPasteFlipAnimation, false, "重新加载后保持关闭")
+        reloaded.update { $0.showPasteFlipAnimation = true }
+        try assertTrue(SettingsStore(defaults: defaults).current.showPasteFlipAnimation, "重新加载后保持开启")
+    }),
     ("PrivacyGuard: concealed, transient, 1Password, internal & blacklist", {
         let g = PrivacyGuard(ignoredBundleIDs: ["com.1password.1password", "com.apple.Passwords"])
         try assertTrue(g.shouldIgnore(pasteboardTypes: ["public.utf8-plain-text", "org.nspasteboard.ConcealedType"], sourceBundleID: "com.apple.Safari"))

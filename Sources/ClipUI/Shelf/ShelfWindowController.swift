@@ -32,6 +32,7 @@ public final class ShelfWindowController: NSObject {
     public var onOpenSettings: (() -> Void)?
     public var onTogglePause: (() -> Void)?
     public var isMonitoringPaused: (() -> Bool)?
+    public var showPasteFlipAnimation = true
 
     private let panel: ShelfPanel
     private let shelfGlass = GlassSurfaceView(variant: .shelfClear, cornerRadius: 24)
@@ -850,7 +851,9 @@ public final class ShelfWindowController: NSObject {
             }
         }
 
-        if let card = collectionView.item(at: IndexPath(item: index, section: 0)) as? ClipCardViewItem {
+        // 关闭翻转时走现有的直接粘贴路径，同时跳过面板淡出和动画等待。
+        if showPasteFlipAnimation,
+           let card = collectionView.item(at: IndexPath(item: index, section: 0)) as? ClipCardViewItem {
             isAnimatingPaste = true
             card.playPasteLaunchAnimation(duration: 0.34)
             // Softly fade the shelf panel out during the final 90ms so transition into targetApp feels seamless

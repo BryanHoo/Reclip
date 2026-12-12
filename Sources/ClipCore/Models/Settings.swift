@@ -142,6 +142,7 @@ public struct ClioSettings: Codable, Sendable, Equatable {
     public var retentionPolicy: RetentionPolicy
     public var deduplicationPolicy: DeduplicationPolicy
     public var moveToTopOnPaste: Bool
+    public var showPasteFlipAnimation: Bool
     public var pasteDelayMilliseconds: Int
     public var hideFromScreenCapture: Bool
     public var showMenuBarIcon: Bool
@@ -164,6 +165,7 @@ public struct ClioSettings: Codable, Sendable, Equatable {
         retentionPolicy: RetentionPolicy = .default,
         deduplicationPolicy: DeduplicationPolicy = .default,
         moveToTopOnPaste: Bool = true,
+        showPasteFlipAnimation: Bool = true,
         pasteDelayMilliseconds: Int = 70,
         hideFromScreenCapture: Bool = true,
         showMenuBarIcon: Bool = true,
@@ -173,6 +175,7 @@ public struct ClioSettings: Codable, Sendable, Equatable {
         self.retentionPolicy = retentionPolicy
         self.deduplicationPolicy = deduplicationPolicy
         self.moveToTopOnPaste = moveToTopOnPaste
+        self.showPasteFlipAnimation = showPasteFlipAnimation
         self.pasteDelayMilliseconds = pasteDelayMilliseconds
         self.hideFromScreenCapture = hideFromScreenCapture
         self.showMenuBarIcon = showMenuBarIcon
@@ -185,6 +188,7 @@ public struct ClioSettings: Codable, Sendable, Equatable {
         self.retentionPolicy = try c.decodeIfPresent(RetentionPolicy.self, forKey: .retentionPolicy) ?? .default
         self.deduplicationPolicy = try c.decodeIfPresent(DeduplicationPolicy.self, forKey: .deduplicationPolicy) ?? .default
         self.moveToTopOnPaste = try c.decodeIfPresent(Bool.self, forKey: .moveToTopOnPaste) ?? true
+        self.showPasteFlipAnimation = try c.decodeIfPresent(Bool.self, forKey: .showPasteFlipAnimation) ?? true
         self.pasteDelayMilliseconds = try c.decodeIfPresent(Int.self, forKey: .pasteDelayMilliseconds) ?? 70
         self.hideFromScreenCapture = try c.decodeIfPresent(Bool.self, forKey: .hideFromScreenCapture) ?? true
         self.showMenuBarIcon = try c.decodeIfPresent(Bool.self, forKey: .showMenuBarIcon) ?? true
