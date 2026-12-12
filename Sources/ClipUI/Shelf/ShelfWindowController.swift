@@ -555,7 +555,7 @@ public final class ShelfWindowController: NSObject {
         previousFrontmostApp = front?.bundleIdentifier == Bundle.main.bundleIdentifier ? nil : front
 
         prepareForOpen()
-        let screen = targetScreen()
+        let screen = targetScreen(for: previousFrontmostApp)
         let finalFrame = NSRect(
             x: screen.frame.minX + floatingInset,
             y: screen.frame.minY + floatingInset,
@@ -572,8 +572,7 @@ public final class ShelfWindowController: NSObject {
         panel.setFrame(startFrame, display: false)
         panel.alphaValue = 0
 
-        // Activate accessory app + makeKeyAndOrderFront so Space / Enter / Cmd+F / IME are 100% received
-        NSApplication.shared.activate(ignoringOtherApps: true)
+        // 非激活面板可以独立接收键盘事件；激活整个应用会让系统切回设置窗口所在的桌面。
         panel.makeKeyAndOrderFront(nil)
         panel.makeFirstResponder(collectionView)
 
@@ -631,7 +630,7 @@ public final class ShelfWindowController: NSObject {
             Task { @MainActor in
                 guard let self, self.panel.alphaValue < 0.05 else { return }
                 self.panel.orderOut(nil)
-                if restoreFocus {
+                if restoreFocus && NSApp.isActive {
                     self.previousFrontmostApp?.activate()
                 }
             }
@@ -1374,11 +1373,43 @@ public final class ShelfWindowController: NSObject {
 
     // MARK: - Screen & Event Monitors
 
-    private func targetScreen() -> NSScreen {
+    private func targetScreen(for app: NSRunningApplication?) -> NSScreen {
+        let screens = NSScreen.screens
+        // 快捷键操作时鼠标可能停在另一台显示器。只在多屏时查询前台应用最靠前的普通窗口。
+        if screens.count > 1, let app,
+           let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                                     kCGNullWindowID) as? [[String: Any]],
+           let window = windows.first(where: {
+               $0[kCGWindowOwnerPID as String] as? pid_t == app.processIdentifier &&
+               $0[kCGWindowLayer as String] as? Int == 0
+           }),
+           let bounds = window[kCGWindowBounds as String] as? [String: Any],
+           let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary),
+           let index = Self.screenIndex(for: frame, screens: screens.map(\.frame)) {
+            return screens[index]
+        }
         let mouseLocation = NSEvent.mouseLocation
-        return NSScreen.screens.first(where: { NSMouseInRect(mouseLocation, $0.frame, false) })
+        return screens.first(where: { NSMouseInRect(mouseLocation, $0.frame, false) })
             ?? NSScreen.main
-            ?? NSScreen.screens[0]
+            ?? screens[0]
+    }
+
+    static func screenIndex(for window: CGRect, screens: [CGRect]) -> Int? {
+        // Quartz 以主屏左上角为原点，AppKit 以左下角为原点。跨屏窗口取可见面积最大的一侧。
+        guard let primary = screens.first else { return nil }
+        var frame = window
+        frame.origin.y = primary.maxY - window.maxY
+        var best: Int?
+        var largest: CGFloat = 0
+        for (index, screen) in screens.enumerated() {
+            let overlap = screen.intersection(frame)
+            let area = overlap.width * overlap.height
+            if area > largest {
+                largest = area
+                best = index
+            }
+        }
+        return best
     }
 
     private func installMonitors() {

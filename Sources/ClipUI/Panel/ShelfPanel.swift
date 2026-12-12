@@ -18,6 +18,7 @@ public final class ShelfPanel: NSPanel {
         level = .statusBar
         collectionBehavior = [
             .canJoinAllSpaces,
+            .canJoinAllApplications,
             .fullScreenAuxiliary,
             .stationary,
             .ignoresCycle

@@ -8,6 +8,65 @@ import Testing
 @Suite("ClipCapture Privacy & Classification Tests")
 struct ClipCaptureTests {
     @MainActor
+    @Test("Terminal image paste supplies a readable local file instead of a source link",
+          arguments: ["com.mitchellh.ghostty", "com.apple.Terminal", "com.googlecode.iterm2"])
+    func terminalImagePaste(target: String) throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let db = try DatabaseManager(baseDirectory: dir)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let gif = try #require(Data(base64Encoded: "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="))
+        let image = try #require(NSBitmapImageRep(data: gif))
+        let png = try #require(image.representation(using: .png, properties: [:]))
+        let screenshot = target == "com.mitchellh.ghostty"
+        let originalImage = screenshot ? try #require(image.tiffRepresentation) : png
+        let type: NSPasteboard.PasteboardType = screenshot ? .tiff : .png
+        var reps = [ClipRepresentationInput(uti: type.rawValue, data: originalImage)]
+        if !screenshot {
+            reps.append(.init(uti: "public.utf8-plain-text", data: Data("https://example.org/photo".utf8)))
+        }
+        let item = try db.upsertClip(NewClipPayload(contentHash: "image", contentType: .image,
+            title: "image", representations: reps)).item
+        let executor = PasteExecutor(storage: db, monitor: nil)
+        let prepared = try PasteExecutor.prepareRepresentations(item: item, mode: .originalFormat,
+                                                              storage: db, pasteTarget: target)
+        _ = try executor.writeToPasteboard(board, item: item, mode: .originalFormat, representations: prepared)
+        let urls = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]
+        let url = try #require(urls?.first)
+        defer { try? FileManager.default.removeItem(at: url) }
+        #expect(url.pathExtension == "png")
+        let file = try Data(contentsOf: url)
+        if screenshot {
+            #expect(file.starts(with: [0x89, 0x50, 0x4e, 0x47]))
+            #expect(NSBitmapImageRep(data: file)?.pixelsWide == image.pixelsWide)
+        } else {
+            #expect(file == png)
+        }
+        #expect(board.string(forType: .string) == url.path)
+        #expect(board.data(forType: type) == originalImage)
+        for other in [nil, "com.apple.Notes"] {
+            let original = try PasteExecutor.prepareRepresentations(item: item, mode: .originalFormat,
+                                                                    storage: db, pasteTarget: other)
+            #expect(original == reps)
+        }
+    }
+
+    @MainActor
+    @Test("Missing image data must not send accompanying text to a terminal")
+    func missingTerminalImage() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let db = try DatabaseManager(baseDirectory: dir)
+        let item = try db.upsertClip(NewClipPayload(contentHash: "missing", contentType: .image,
+            title: "image", representations: [.init(uti: "public.utf8-plain-text", data: Data("photo.png".utf8))])).item
+        #expect(throws: CocoaError.self) {
+            try PasteExecutor.prepareRepresentations(item: item, mode: .originalFormat,
+                                                      storage: db, pasteTarget: "com.mitchellh.ghostty")
+        }
+    }
+
+    @MainActor
     @Test("Finder desktop copies only; folders, rename and search fields still allow paste")
     func finderPaste() {
         let board = NSPasteboard.withUniqueName()

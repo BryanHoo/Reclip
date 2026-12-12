@@ -11,6 +11,20 @@ private func descendants<T: NSView>(_ type: T.Type, in view: NSView) -> [T] {
 }
 
 @MainActor
+@Test("Shelf follows the front window across horizontal and stacked displays")
+func shelfTargetScreen() {
+    let screens = [
+        CGRect(x: 0, y: 0, width: 1440, height: 900),
+        CGRect(x: -1280, y: 0, width: 1280, height: 800),
+        CGRect(x: 0, y: 900, width: 1920, height: 1080)
+    ]
+    #expect(ShelfWindowController.screenIndex(for: CGRect(x: -600, y: 200, width: 800, height: 500), screens: screens) == 1)
+    #expect(ShelfWindowController.screenIndex(for: CGRect(x: 40, y: -750, width: 900, height: 800), screens: screens) == 2)
+    #expect(ShelfWindowController.screenIndex(for: CGRect(x: 0, y: 0, width: 1440, height: 900), screens: screens) == 0)
+    #expect(ShelfWindowController.screenIndex(for: CGRect(x: 2000, y: 20, width: 900, height: 800), screens: screens) == nil)
+}
+
+@MainActor
 @Test("Scrolling past 200 records, refreshing and changing source filters")
 func shelfPages() async throws {
     _ = NSApplication.shared

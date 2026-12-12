@@ -45,17 +45,18 @@ public final class PasteExecutor: @unchecked Sendable {
         completion: (@MainActor (PasteResult) -> Void)? = nil
     ) {
         let changeCount = NSPasteboard.general.changeCount
+        let pasteTarget = simulatePaste ? targetApplication?.bundleIdentifier : nil
         Task { [storage] in
             do {
                 let reps = try await Task.detached(priority: .userInitiated) {
-                    try Self.prepareRepresentations(item: item, mode: mode, storage: storage)
+                    try Self.prepareRepresentations(item: item, mode: mode, storage: storage, pasteTarget: pasteTarget)
                 }.value
                 // 加载大文件时，用户可能已复制新内容，不能覆盖新的剪贴板。
                 guard NSPasteboard.general.changeCount == changeCount else {
                     completion?(.failed("剪贴板内容已变化"))
                     return
                 }
-                let writtenCount = try writeToPasteboard(item: item, mode: mode, representations: reps)
+                let writtenCount = try writeToPasteboard(.general, item: item, mode: mode, representations: reps)
                 if moveToTopOnPaste {
                     let timestamp = Date().timeIntervalSince1970
                     Task.detached { try? storage.touchItem(id: item.id, at: timestamp) }
@@ -136,8 +137,8 @@ public final class PasteExecutor: @unchecked Sendable {
             || subrole == kAXSearchFieldSubrole || windowSubrole == kAXStandardWindowSubrole
     }
 
-    static func prepareRepresentations(item: ClipItem, mode: PasteMode,
-                                       storage: any ClipStorageProtocol) throws -> [ClipRepresentationInput] {
+    static func prepareRepresentations(item: ClipItem, mode: PasteMode, storage: any ClipStorageProtocol,
+                                       pasteTarget: String? = nil) throws -> [ClipRepresentationInput] {
         if mode == .plainText || (item.contentType == .file && item.previewMeta.filePaths?.isEmpty == false) {
             return []
         }
@@ -147,12 +148,40 @@ public final class PasteExecutor: @unchecked Sendable {
             return ClipRepresentationInput(uti: rep.uti, data: data)
         }
         if loaded.isEmpty && item.plainText == nil { throw CocoaError(.fileReadNoSuchFile) }
+        if item.contentType == .image, let pasteTarget,
+           ["com.mitchellh.ghostty", "com.apple.Terminal", "com.googlecode.iterm2"].contains(pasteTarget) {
+            return try terminalImage(loaded)
+        }
         return loaded
     }
 
+    private static func terminalImage(_ representations: [ClipRepresentationInput]) throws -> [ClipRepresentationInput] {
+        // 终端通常读取文件 URL 或文本。仅保留原图格式，避免把网页附带的链接或文件名当作命令输入。
+        let images = ClipboardImage.formats.compactMap { format in
+            representations.first { $0.uti == format.uti && !$0.data.isEmpty }
+        }
+        guard let image = images.first, let format = ClipboardImage.formats.first(where: { $0.uti == image.uti }) else {
+            throw CocoaError(.fileReadNoSuchFile)
+        }
+        // 部分截图只有 TIFF，终端里的工具更常接受 PNG。转换失败时仍提供原始文件。
+        let png = format.ext == "tiff"
+            ? NSBitmapImageRep(data: image.data)?.representation(using: .png, properties: [:]) : nil
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Reclip-\(UUID()).\(png == nil ? format.ext : "png")")
+        try (png ?? image.data).write(to: url, options: .atomic)
+        // 命令行程序可能在提交输入后才读取文件，不能在发出粘贴快捷键时立即删除。
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 3600) {
+            try? FileManager.default.removeItem(at: url)
+        }
+        return [
+            .init(uti: "public.file-url", data: Data(url.absoluteString.utf8)),
+            .init(uti: "public.utf8-plain-text", data: Data(url.path.utf8))
+        ] + images
+    }
+
     @MainActor
-    private func writeToPasteboard(item: ClipItem, mode: PasteMode, representations: [ClipRepresentationInput]) throws -> Int {
-        let pb = NSPasteboard.general
+    func writeToPasteboard(_ pb: NSPasteboard, item: ClipItem, mode: PasteMode,
+                           representations: [ClipRepresentationInput]) throws -> Int {
         let marker = NSPasteboard.PasteboardType(ClioConstants.internalSourceUTI)
         if mode == .originalFormat, item.contentType == .file, let paths = item.previewMeta.filePaths, !paths.isEmpty {
             let urls = paths.map { URL(fileURLWithPath: $0) as NSURL }
