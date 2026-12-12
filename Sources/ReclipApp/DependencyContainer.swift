@@ -112,14 +112,14 @@ final class DependencyContainer {
                 shelf?.reloadIfVisible()
             }
         }
-        self.ocrWorker.onOCRCompleted = { [weak shelf] _, _ in
+        self.ocrWorker.onOCRCompleted = { [weak shelf] id, _ in
             Task { @MainActor in
-                shelf?.reloadIfVisible()
+                shelf?.refreshMetadataIfVisible(itemID: id)
             }
         }
-        self.linkWorker.onMetadataUpdated = { [weak shelf] _ in
+        self.linkWorker.onMetadataUpdated = { [weak shelf] id in
             Task { @MainActor in
-                shelf?.reloadIfVisible()
+                shelf?.refreshMetadataIfVisible(itemID: id)
             }
         }
 

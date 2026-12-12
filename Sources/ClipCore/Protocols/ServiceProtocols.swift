@@ -48,6 +48,7 @@ public protocol ClipStorageProtocol: Sendable {
     func upsertClip(_ payload: NewClipPayload) throws -> UpsertResult
     func upsertClip(_ payload: NewClipPayload, policy: DeduplicationPolicy) throws -> UpsertResult
     func fetchHistory(limit: Int, offset: Int, contentType: ContentType?) throws -> [ClipItem]
+    func fetchItem(id: String) throws -> ClipItem?
     func searchClips(query: String, contentType: ContentType?, pinboardID: String?, limit: Int) throws -> [ClipItem]
     func fetchRepresentations(forItemID itemID: String) throws -> [ClipRepresentation]
     func loadRepresentationData(_ representation: ClipRepresentation) throws -> Data?
@@ -59,7 +60,7 @@ public protocol ClipStorageProtocol: Sendable {
     func updateOCRText(itemID: String, ocrText: String) throws
     func updatePlainText(itemID: String, newText: String) throws
     func updateCustomTitle(itemID: String, customTitle: String?) throws
-    func updateLinkMetadata(itemID: String, title: String?, previewMeta: PreviewMetadata) throws
+    func updateLinkMetadata(itemID: String, title: String?, previewMeta: PreviewMetadata, thumbnail: Data?, favicon: Data?) throws
 
     // Pinboards
     func fetchPinboards() throws -> [Pinboard]

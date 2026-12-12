@@ -1,4 +1,5 @@
 import ClipCore
+@testable import ClipCapture
 import ClipStorage
 import CoreGraphics
 import Foundation
@@ -35,6 +36,58 @@ struct ClipStorageTests {
         CGImageDestinationAddImage(dest, cgImage, nil)
         CGImageDestinationFinalize(dest)
         return out as Data
+    }
+
+    @Test("Paste preparation rejects missing image payloads before touching the pasteboard")
+    func missingPastePayload() throws {
+        let (db, dir) = try makeTempDB()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let bytes = Data(repeating: 1, count: 70 * 1024)
+        let item = try db.upsertClip(NewClipPayload(
+            contentHash: "missing", contentType: .image, title: "Screenshot",
+            representations: [ClipRepresentationInput(uti: "public.png", data: bytes)]
+        )).item
+        let loaded = try PasteExecutor.prepareRepresentations(item: item, mode: .originalFormat, storage: db)
+        #expect(loaded.first?.data == bytes)
+        try db.deleteItem(id: item.id)
+        #expect(throws: CocoaError.self) {
+            _ = try PasteExecutor.prepareRepresentations(item: item, mode: .originalFormat, storage: db)
+        }
+    }
+
+    @Test("Concurrent GC preserves committed blobs and link thumbnails")
+    func concurrentMediaCleanup() async throws {
+        let (db, dir) = try makeTempDB()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let bytes = Data(repeating: 2, count: 70 * 1024)
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for i in 0..<12 {
+                group.addTask {
+                    let item = try db.upsertClip(NewClipPayload(
+                        contentHash: "link-\(i)", contentType: .link, title: "Link",
+                        plainText: "https://example.org/\(i)",
+                        representations: [ClipRepresentationInput(uti: "public.html", data: bytes)]
+                    )).item
+                    try db.updateLinkMetadata(itemID: item.id, title: nil, previewMeta: item.previewMeta,
+                                              thumbnail: bytes, favicon: bytes)
+                }
+                group.addTask { _ = try db.runGarbageCollection(policy: .default) }
+            }
+            try await group.waitForAll()
+        }
+        let items = try db.fetchHistory()
+        #expect(items.count == 12)
+        for item in items {
+            let rep = try #require(db.fetchRepresentations(forItemID: item.id).first)
+            #expect(try db.loadRepresentationData(rep) == bytes)
+            let thumb = try #require(item.previewMeta.linkThumbnailPath)
+            let icon = try #require(item.previewMeta.linkFaviconPath)
+            #expect(try Data(contentsOf: db.thumbnailURL(for: thumb)) == bytes)
+            #expect(try Data(contentsOf: db.thumbnailURL(for: icon)) == bytes)
+            try db.deleteItem(id: item.id)
+            #expect(!FileManager.default.fileExists(atPath: db.thumbnailURL(for: thumb).path))
+            #expect(!FileManager.default.fileExists(atPath: db.thumbnailURL(for: icon).path))
+        }
     }
 
     @Test("SHA-256 deduplication bumps existing item to top")

@@ -66,30 +66,28 @@ public final class LinkMetadataWorker: LinkMetadataServiceProtocol, @unchecked S
                 updatedMeta.linkTitle = title
             }
 
-            // Fetch OG thumbnail if available
+            // 等网络请求全部结束后再一并落盘，避免未关联的缩略图被回收。
+            var thumbnail: Data?
+            var favicon: Data?
             if let ogURL = parsed.ogImageURL,
                let imgData = await downloadSmallData(from: ogURL, maxBytes: 2 * 1024 * 1024),
                let thumb = ThumbnailGenerator.generateThumbnail(from: imgData, maxPixelSize: 480) {
-                let filename = "link-\(itemID).jpg"
-                if let saved = try? storage.saveThumbnailData(thumb.jpegData, filename: filename) {
-                    updatedMeta.linkThumbnailPath = saved
-                }
+                thumbnail = thumb.jpegData
             }
 
             // Fetch Favicon if available
             if let favURL = parsed.faviconURL,
                let favData = await downloadSmallData(from: favURL, maxBytes: 256 * 1024),
                let thumb = ThumbnailGenerator.generateThumbnail(from: favData, maxPixelSize: 64) {
-                let filename = "fav-\(itemID).jpg"
-                if let saved = try? storage.saveThumbnailData(thumb.jpegData, filename: filename) {
-                    updatedMeta.linkFaviconPath = saved
-                }
+                favicon = thumb.jpegData
             }
 
             try storage.updateLinkMetadata(
                 itemID: itemID,
                 title: parsed.title,
-                previewMeta: updatedMeta
+                previewMeta: updatedMeta,
+                thumbnail: thumbnail,
+                favicon: favicon
             )
             onMetadataUpdated?(itemID)
         } catch {

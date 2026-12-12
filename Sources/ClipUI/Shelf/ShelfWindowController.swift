@@ -74,7 +74,9 @@ public final class ShelfWindowController: NSObject {
     private var searchQuery: String = ""
 
     private var items: [ClipItem] = []
-    private var pinnedBoardByItemID: [String: Pinboard] = [:]
+    private var boardIDsByItemID: [String: Set<String>] = [:]
+    private var reloadTask: Task<Void, Never>?
+    private var pendingPaste: (index: Int?, mode: PasteMode, simulate: Bool)?
     private var selectedIndex: Int = 0
     private var isCommandHeld: Bool = false
     private var isAnimatingPaste: Bool = false
@@ -268,7 +270,6 @@ public final class ShelfWindowController: NSObject {
             if let created = try? self.storage.createPinboard(name: name, colorHex: hex) {
                 self.selectedPinboardID = created.id
                 self.selectedIndex = 0
-                self.reloadPinboards()
                 self.reloadItems()
                 ToastHUD.shared.show(message: "已创建看板「\(created.name)」", duration: 1.4)
             }
@@ -277,13 +278,13 @@ public final class ShelfWindowController: NSObject {
         pinboardTabBar.onUpdatePinboard = { [weak self] board, name, hex in
             guard let self else { return }
             try? self.storage.updatePinboard(id: board.id, name: name, colorHex: hex)
-            self.reloadPinboards()
+            self.reloadItems()
         }
 
         pinboardTabBar.onReorderPinboards = { [weak self] orderedIDs in
             guard let self else { return }
             try? self.storage.reorderPinboards(orderedIDs: orderedIDs)
-            self.reloadPinboards()
+            self.reloadItems()
         }
 
         pinboardTabBar.onDeletePinboard = { [weak self] board in
@@ -292,7 +293,6 @@ public final class ShelfWindowController: NSObject {
             if self.selectedPinboardID == board.id {
                 self.selectedPinboardID = nil
             }
-            self.reloadPinboards()
             self.reloadItems()
             ToastHUD.shared.show(message: "已删除看板「\(board.name)」", duration: 1.4)
         }
@@ -368,7 +368,7 @@ public final class ShelfWindowController: NSObject {
                 editor.selectedRange = NSRange(location: searchField.stringValue.count, length: 0)
             }
             selectedIndex = 0
-            reloadItems()
+            reloadItems(debounce: true)
         }
     }
 
@@ -485,9 +485,9 @@ public final class ShelfWindowController: NSObject {
         alert.addButton(withTitle: "清空")
         alert.addButton(withTitle: "取消")
         if alert.runModal() == .alertFirstButtonReturn {
-            if let report = try? storage.clearUnpinnedHistory() {
-                reloadItems()
-                ToastHUD.shared.show(message: "已清理 \(report.deletedItemCount) 条历史记录", duration: 1.8)
+            changeHistory { storage in
+                let report = try storage.clearUnpinnedHistory()
+                return "已清理 \(report.deletedItemCount) 条历史记录"
             }
         }
     }
@@ -509,17 +509,10 @@ public final class ShelfWindowController: NSObject {
         }
 
         isCommandHeld = false
-        reloadPinboards()
-        // Default to the 2nd item (index 1) on every open, while keeping viewport anchored at the very start (1st card fully visible on left)
         selectedIndex = 1
+        collectionView.isHidden = true
+        emptyLabel.isHidden = true
         reloadItems()
-        if !items.isEmpty {
-            let targetIdx = items.count >= 2 ? 1 : 0
-            selectItem(at: targetIdx, scrollToVisible: false, animated: false)
-            scrollView.contentView.scroll(to: .zero)
-            scrollView.reflectScrolledClipView(scrollView.contentView)
-        }
-
         let screen = targetScreen()
         let finalFrame = NSRect(
             x: screen.frame.minX + floatingInset,
@@ -553,6 +546,7 @@ public final class ShelfWindowController: NSObject {
     }
 
     public func hide(restoreFocus: Bool = true) {
+        cancelReload()
         quickLookController.closeIfVisible()
         removeMonitors()
         isCommandHeld = false
@@ -583,52 +577,85 @@ public final class ShelfWindowController: NSObject {
     }
 
     public func reloadIfVisible() {
-        if panel.isVisible {
-            reloadPinboards()
+        if panel.isVisible && pendingPaste == nil {
             reloadItems()
         }
     }
 
-    private func reloadPinboards() {
-        pinboards = (try? storage.fetchPinboards()) ?? []
-        pinboardTabBar.reload(pinboards: pinboards, selectedPinboardID: selectedPinboardID)
-    }
-
-    public func reloadItems() {
-        do {
-            items = try storage.searchClips(
-                query: searchQuery,
-                contentType: selectedContentType,
-                pinboardID: selectedPinboardID,
-                limit: 200
-            )
-        } catch {
-            items = []
+    public func refreshMetadataIfVisible(itemID: String) {
+        guard panel.isVisible, !hasSearchMarkedText, pendingPaste == nil else { return }
+        // 搜索时新增的 OCR 或标题可能改变结果集；普通列表只需要替换原位置的卡片。
+        guard searchQuery.isEmpty, reloadTask == nil else {
+            reloadItems()
+            return
         }
-
-        pinnedBoardByItemID.removeAll(keepingCapacity: true)
-        if let activeID = selectedPinboardID,
-           let activeBoard = pinboards.first(where: { $0.id == activeID }) {
-            for item in items {
-                pinnedBoardByItemID[item.id] = activeBoard
-            }
-        } else if !pinboards.isEmpty,
-                  let memberships = try? storage.pinboardIDs(forItemIDs: items.map(\.id)) {
-            // 同一条目可属于多个看板，卡片仍按标签栏顺序显示第一个。
-            for (itemID, ids) in memberships {
-                pinnedBoardByItemID[itemID] = pinboards.first { ids.contains($0.id) }
-            }
-        }
-
-        emptyLabel.isHidden = !items.isEmpty
-        collectionView.reloadData()
-
-        if !items.isEmpty {
-            selectedIndex = min(max(selectedIndex, 0), items.count - 1)
-            selectItem(at: selectedIndex, scrollToVisible: true, animated: false)
+        guard let index = items.firstIndex(where: { $0.id == itemID }) else { return }
+        let original = items[index]
+        Task { [weak self, storage] in
+            let updated = await Task.detached { try? storage.fetchItem(id: itemID) }.value
+            guard let self, let updated, self.panel.isVisible, self.reloadTask == nil,
+                  self.items.indices.contains(index), self.items[index] == original else { return }
+            self.items[index] = updated
+            self.collectionView.reloadItems(at: [IndexPath(item: index, section: 0)])
         }
     }
 
+    private func cancelReload() {
+        reloadTask?.cancel()
+        reloadTask = nil
+        pendingPaste = nil
+    }
+
+    public func reloadItems(debounce: Bool = false) {
+        cancelReload()
+        guard !hasSearchMarkedText else { return }
+        let query = searchQuery
+        let type = selectedContentType
+        let board = selectedPinboardID
+        reloadTask = Task { [weak self, storage] in
+            if debounce && !query.isEmpty {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            guard !Task.isCancelled else { return }
+            let result = await Task.detached(priority: .userInitiated) {
+                let boards = try storage.fetchPinboards()
+                let clips = try storage.searchClips(query: query, contentType: type, pinboardID: board, limit: 200)
+                let memberships = boards.isEmpty ? [:] : try storage.pinboardIDs(forItemIDs: clips.map(\.id))
+                return (boards, clips, memberships)
+            }.result
+            // 同步 SQLite 查询可能在取消后才返回，旧结果不能覆盖新输入或触发粘贴。
+            guard let self, !Task.isCancelled else { return }
+            self.reloadTask = nil
+            guard case let .success((boards, clips, memberships)) = result else {
+                self.pendingPaste = nil
+                self.items = []
+                self.collectionView.reloadData()
+                self.emptyLabel.isHidden = false
+                return
+            }
+            if self.collectionView.isHidden || self.pinboards != boards {
+                self.pinboards = boards
+                self.pinboardTabBar.reload(pinboards: boards, selectedPinboardID: board)
+            }
+            self.items = clips
+            self.boardIDsByItemID = memberships
+            self.emptyLabel.isHidden = !clips.isEmpty
+            let opening = self.collectionView.isHidden
+            self.collectionView.isHidden = false
+            self.collectionView.reloadData()
+            if !clips.isEmpty {
+                self.selectItem(at: min(self.selectedIndex, clips.count - 1), scrollToVisible: !opening, animated: false)
+                if opening {
+                    self.scrollView.contentView.scroll(to: .zero)
+                    self.scrollView.reflectScrolledClipView(self.scrollView.contentView)
+                }
+            }
+            if let paste = self.pendingPaste {
+                self.pendingPaste = nil
+                self.pasteItem(at: paste.index ?? self.selectedIndex, mode: paste.mode, simulatePaste: paste.simulate)
+            }
+        }
+    }
     // MARK: - Keyboard Routing via ShelfKeyRouter
 
     private var isSearchFieldFocused: Bool {
@@ -699,7 +726,7 @@ public final class ShelfWindowController: NSObject {
             return true
 
         case .toggleQuickLook:
-            if selectedIndex >= 0, selectedIndex < items.count {
+            if reloadTask == nil, selectedIndex >= 0, selectedIndex < items.count {
                 quickLookController.togglePreview(for: items[selectedIndex])
             }
             return true
@@ -721,10 +748,18 @@ public final class ShelfWindowController: NSObject {
             return true
 
         case .pasteSelected(let mode, let simulatePaste):
+            if reloadTask != nil {
+                pendingPaste = (nil, mode, simulatePaste)
+                return true
+            }
             pasteItem(at: selectedIndex, mode: mode, simulatePaste: simulatePaste)
             return true
 
         case .pasteAtIndex(let index, let mode):
+            if reloadTask != nil {
+                pendingPaste = (index, mode, true)
+                return true
+            }
             pasteItem(at: index, mode: mode, simulatePaste: true)
             return true
 
@@ -807,6 +842,7 @@ public final class ShelfWindowController: NSObject {
     }
 
     private func hideImmediatelyForPaste() {
+        cancelReload()
         quickLookController.closeIfVisible()
         removeMonitors()
         isCommandHeld = false
@@ -815,13 +851,12 @@ public final class ShelfWindowController: NSObject {
     }
 
     private func pasteItem(at index: Int, mode: PasteMode, simulatePaste: Bool) {
-        guard !isAnimatingPaste, index >= 0, index < items.count else { return }
+        guard reloadTask == nil, !isAnimatingPaste, index >= 0, index < items.count else { return }
         let item = items[index]
         let targetApp = previousFrontmostApp
 
         let performPaste: @MainActor () -> Void = { [weak self] in
             guard let self else { return }
-            self.isAnimatingPaste = false
             // Order out synchronously before handing focus back so CGEvent Cmd+V always lands in targetApp
             self.hideImmediatelyForPaste()
             for case let c as ClipCardViewItem in self.collectionView.visibleItems() {
@@ -834,6 +869,7 @@ public final class ShelfWindowController: NSObject {
                 simulatePaste: simulatePaste,
                 targetApplication: targetApp
             ) { result in
+                self.isAnimatingPaste = false
                 switch result {
                 case .pasted:
                     break
@@ -851,9 +887,9 @@ public final class ShelfWindowController: NSObject {
         }
 
         // 关闭翻转时走现有的直接粘贴路径，同时跳过面板淡出和动画等待。
+        isAnimatingPaste = true
         if showPasteFlipAnimation,
            let card = collectionView.item(at: IndexPath(item: index, section: 0)) as? ClipCardViewItem {
-            isAnimatingPaste = true
             card.playPasteLaunchAnimation(duration: 0.34)
             // Softly fade the shelf panel out during the final 90ms so transition into targetApp feels seamless
             DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(250)) { [weak self] in
@@ -871,20 +907,36 @@ public final class ShelfWindowController: NSObject {
         }
     }
 
+    private func changeHistory(_ operation: @escaping @Sendable (any ClipStorageProtocol) throws -> String?) {
+        Task { [storage] in
+            do {
+                let message = try await Task.detached { try operation(storage) }.value
+                reloadIfVisible()
+                if let message { ToastHUD.shared.show(message: message, duration: 1.8) }
+            } catch {
+                ToastHUD.shared.show(message: "操作失败：\(error.localizedDescription)", duration: 2)
+            }
+        }
+    }
+
     private func deleteSelectedItem() {
+        guard reloadTask == nil else { return }
         guard selectedIndex >= 0, selectedIndex < items.count else { return }
         let item = items[selectedIndex]
-        if let boardID = selectedPinboardID {
-            try? storage.removeItem(item.id, fromPinboard: boardID)
-        } else {
-            try? storage.deleteItem(id: item.id)
+        changeHistory { [boardID = selectedPinboardID] storage in
+            if let boardID {
+                try storage.removeItem(item.id, fromPinboard: boardID)
+            } else {
+                try storage.deleteItem(id: item.id)
+            }
+            return nil
         }
-        reloadItems()
     }
 
     // MARK: - Card Context Menu
 
     private func makeContextMenu(for index: Int) -> NSMenu? {
+        guard reloadTask == nil else { return nil }
         guard index >= 0, index < items.count else { return nil }
         selectItem(at: index, scrollToVisible: false, animated: false)
         let item = items[index]
@@ -921,7 +973,7 @@ public final class ShelfWindowController: NSObject {
 
         let pinSubmenuItem = NSMenuItem(title: "归档到 Pinboard", action: nil, keyEquivalent: "")
         let pinSubmenu = NSMenu()
-        let existingBoards = (try? storage.pinboardIDs(forItemID: item.id)) ?? []
+        let existingBoards = boardIDsByItemID[item.id] ?? []
 
         for board in pinboards {
             let mi = NSMenuItem(title: board.name, action: #selector(ctxTogglePinboard(_:)), keyEquivalent: "")
@@ -1044,7 +1096,7 @@ public final class ShelfWindowController: NSObject {
             guard let self else { return }
             if let board = try? self.storage.createPinboard(name: name, colorHex: hex) {
                 try? self.storage.addItem(itemID, toPinboard: board.id)
-                self.reloadPinboards()
+                self.reloadItems()
                 ToastHUD.shared.show(message: "已创建并归档到「\(board.name)」", duration: 1.6)
             }
         }
@@ -1075,8 +1127,10 @@ public final class ShelfWindowController: NSObject {
         alert.window.initialFirstResponder = field
 
         if alert.runModal() == .alertFirstButtonReturn {
-            try? storage.updateCustomTitle(itemID: item.id, customTitle: field.stringValue)
-            reloadItems()
+            changeHistory { [title = field.stringValue] storage in
+                try storage.updateCustomTitle(itemID: item.id, customTitle: title)
+                return nil
+            }
         }
     }
 
@@ -1103,9 +1157,10 @@ public final class ShelfWindowController: NSObject {
         alert.window.initialFirstResponder = textView
 
         if alert.runModal() == .alertFirstButtonReturn {
-            try? storage.updatePlainText(itemID: item.id, newText: textView.string)
-            reloadItems()
-            ToastHUD.shared.show(message: "已更新文本内容", duration: 1.4)
+            changeHistory { [text = textView.string] storage in
+                try storage.updatePlainText(itemID: item.id, newText: text)
+                return "已更新文本内容"
+            }
         }
     }
 
@@ -1118,8 +1173,10 @@ public final class ShelfWindowController: NSObject {
 
     @objc private func ctxDeleteItem(_ sender: NSMenuItem) {
         guard let itemID = sender.representedObject as? String else { return }
-        try? storage.deleteItem(id: itemID)
-        reloadItems()
+        changeHistory { storage in
+            try storage.deleteItem(id: itemID)
+            return nil
+        }
     }
 
     // MARK: - Screen & Event Monitors
@@ -1172,9 +1229,13 @@ public final class ShelfWindowController: NSObject {
 
 extension ShelfWindowController: NSSearchFieldDelegate {
     public func controlTextDidChange(_ obj: Notification) {
+        if hasSearchMarkedText {
+            cancelReload()
+            return
+        }
         searchQuery = searchField.stringValue
         selectedIndex = 0
-        reloadItems()
+        reloadItems(debounce: true)
     }
 }
 
@@ -1195,7 +1256,11 @@ extension ShelfWindowController: NSCollectionViewDataSource, NSCollectionViewDel
         let idx = indexPath.item
         if idx < items.count {
             let item = items[idx]
-            let itemPinboardColorHex = pinnedBoardByItemID[item.id]?.colorHex
+            let ids = boardIDsByItemID[item.id] ?? []
+            let itemPinboardColorHex = pinboards.first { board in
+                if let selectedPinboardID { return board.id == selectedPinboardID }
+                return ids.contains(board.id)
+            }?.colorHex
             cell.configure(
                 with: item,
                 index: idx,

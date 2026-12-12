@@ -307,6 +307,26 @@ let tests: [(name: String, body: () throws -> Void)] = [
         try assertEqual(try db.fetchPinboards().count, 0)
     }),
 
+    ("ClipStorage: single deletion only reclaims unshared files of that clip", {
+        let (db, dir) = try makeTempDB()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let bytes = Data(repeating: 42, count: 80 * 1024)
+        let unrelated = try db.blobStore.writeBlob(Data([1, 2]))
+        let payload = NewClipPayload(
+            contentHash: "shared", contentType: .text, title: "shared",
+            representations: [ClipRepresentationInput(uti: "public.utf8-plain-text", data: bytes)]
+        )
+        let disabled = DeduplicationPolicy(strategy: .disabled)
+        let first = try db.upsertClip(payload, policy: disabled).item
+        let second = try db.upsertClip(payload, policy: disabled).item
+        let rep = try db.fetchRepresentations(forItemID: second.id)[0]
+        try db.deleteItem(id: first.id)
+        try assertEqual(try db.loadRepresentationData(rep), bytes)
+        try db.deleteItem(id: second.id)
+        try assertTrue(try db.loadRepresentationData(rep) == nil)
+        try assertEqual(try db.blobStore.readBlob(hash: unrelated), Data([1, 2]))
+    }),
+
     ("ClipStorage: FTS5 Chinese/English/OCR search + scoped filter + edit sync", {
         let (db, dir) = try makeTempDB()
         defer { try? FileManager.default.removeItem(at: dir) }

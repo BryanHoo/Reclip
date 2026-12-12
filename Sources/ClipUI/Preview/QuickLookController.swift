@@ -19,6 +19,7 @@ public final class QuickLookController: NSObject, @preconcurrency QLPreviewPanel
     private let storage: any ClipStorageProtocol
     private var currentPreviewItem: QuickLookPreviewItem?
     private var tempFileURL: URL?
+    private var previewTask: Task<Void, Never>?
 
     public init(storage: any ClipStorageProtocol) {
         self.storage = storage
@@ -30,7 +31,7 @@ public final class QuickLookController: NSObject, @preconcurrency QLPreviewPanel
     }
 
     public func togglePreview(for item: ClipItem) {
-        if isVisible {
+        if isVisible || previewTask != nil {
             closeIfVisible()
             return
         }
@@ -39,9 +40,23 @@ public final class QuickLookController: NSObject, @preconcurrency QLPreviewPanel
 
     public func showPreview(for item: ClipItem) {
         cleanupTempFile()
-        guard let url = preparePreviewURL(for: item) else { return }
+        previewTask = Task { [weak self, storage] in
+            let result = await Task.detached(priority: .userInitiated) {
+                Self.preparePreviewURL(for: item, storage: storage)
+            }.value
+            guard let self, !Task.isCancelled else {
+                if let result, result.temporary { Self.removeTemporaryFile(result.url) }
+                return
+            }
+            self.previewTask = nil
+            guard let result else { return }
+            self.tempFileURL = result.temporary ? result.url : nil
+            self.present(url: result.url, title: item.title)
+        }
+    }
 
-        currentPreviewItem = QuickLookPreviewItem(url: url, title: item.title)
+    private func present(url: URL, title: String) {
+        currentPreviewItem = QuickLookPreviewItem(url: url, title: title)
 
         let panel = QLPreviewPanel.shared()!
         panel.dataSource = self
@@ -60,17 +75,20 @@ public final class QuickLookController: NSObject, @preconcurrency QLPreviewPanel
         cleanupTempFile()
     }
 
-    private func preparePreviewURL(for item: ClipItem) -> URL? {
+    nonisolated private static func preparePreviewURL(for item: ClipItem, storage: any ClipStorageProtocol)
+        -> (url: URL, temporary: Bool)? {
         // 1. Local file URL directly
         if item.contentType == .file,
            let firstPath = item.previewMeta.filePaths?.first,
            FileManager.default.fileExists(atPath: firstPath) {
-            return URL(fileURLWithPath: firstPath)
+            return (URL(fileURLWithPath: firstPath), false)
         }
 
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("ReclipQuickLook", isDirectory: true)
         try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        // 同一条目可能连续打开两次，过期任务只能清理自己创建的文件。
+        let name = UUID().uuidString
 
         // 2. Image: materialize full resolution representation
         if item.contentType == .image {
@@ -80,16 +98,15 @@ public final class QuickLookController: NSObject, @preconcurrency QLPreviewPanel
                     if let rep = reps.first(where: { $0.uti == targetUTI }),
                        let data = try? storage.loadRepresentationData(rep) {
                         let ext = targetUTI == "public.jpeg" ? "jpg" : (targetUTI == "public.tiff" ? "tiff" : "png")
-                        let fileURL = tempDir.appendingPathComponent("\(item.id).\(ext)")
+                        let fileURL = tempDir.appendingPathComponent("\(name).\(ext)")
                         if (try? data.write(to: fileURL, options: .atomic)) != nil {
-                            tempFileURL = fileURL
-                            return fileURL
+                            return (fileURL, true)
                         }
                     }
                 }
             }
             if let thumb = item.thumbnailPath {
-                return storage.thumbnailURL(for: thumb)
+                return (storage.thumbnailURL(for: thumb), false)
             }
             return nil
         }
@@ -101,27 +118,31 @@ public final class QuickLookController: NSObject, @preconcurrency QLPreviewPanel
             let ext = item.contentType == .rtf ? "rtf" : "html"
             if let rep = reps.first(where: { $0.uti == targetUTI }),
                let data = try? storage.loadRepresentationData(rep) {
-                let fileURL = tempDir.appendingPathComponent("\(item.id).\(ext)")
+                let fileURL = tempDir.appendingPathComponent("\(name).\(ext)")
                 if (try? data.write(to: fileURL, options: .atomic)) != nil {
-                    tempFileURL = fileURL
-                    return fileURL
+                    return (fileURL, true)
                 }
             }
         }
 
         // 4. Plain text / code / link / color
         let content = item.plainText ?? item.title
-        let fileURL = tempDir.appendingPathComponent("\(item.id).txt")
+        let fileURL = tempDir.appendingPathComponent("\(name).txt")
         if (try? Data(content.utf8).write(to: fileURL, options: .atomic)) != nil {
-            tempFileURL = fileURL
-            return fileURL
+            return (fileURL, true)
         }
         return nil
     }
 
+    private static func removeTemporaryFile(_ url: URL) {
+        DispatchQueue.global(qos: .utility).async { try? FileManager.default.removeItem(at: url) }
+    }
+
     private func cleanupTempFile() {
+        previewTask?.cancel()
+        previewTask = nil
         if let tempFileURL {
-            try? FileManager.default.removeItem(at: tempFileURL)
+            Self.removeTemporaryFile(tempFileURL)
             self.tempFileURL = nil
         }
         currentPreviewItem = nil

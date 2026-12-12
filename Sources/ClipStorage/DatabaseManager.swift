@@ -7,6 +7,8 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
     public let databaseURL: URL
     public let blobStore: BlobStore
     private let dbPool: DatabasePool
+    // 文件先落盘、引用后提交。统一在进入数据库前加锁，避免 GC 在两步之间误删文件。
+    private let mediaLock = NSLock()
 
     public static func defaultBaseDirectory() -> URL {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
@@ -38,6 +40,8 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
     }
 
     public func upsertClip(_ payload: NewClipPayload, policy: DeduplicationPolicy) throws -> UpsertResult {
+        mediaLock.lock()
+        defer { mediaLock.unlock() }
         var preparedReps: [(uti: String, inlineData: Data?, blobHash: String?, byteSize: Int64)] = []
         var totalByteSize: Int64 = 0
 
@@ -301,6 +305,13 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
 
     // MARK: - Queries
 
+    public func fetchItem(id: String) throws -> ClipItem? {
+        try dbPool.read { db in
+            try Row.fetchOne(db, sql: "SELECT * FROM clip_items WHERE id = ?", arguments: [id])
+                .map(Self.clipItem(from:))
+        }
+    }
+
     public func fetchHistory(limit: Int = 100, offset: Int = 0, contentType: ContentType? = nil) throws -> [ClipItem] {
         try dbPool.read { db in
             let rows: [Row]
@@ -444,10 +455,38 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
     }
 
     public func deleteItem(id: String) throws {
+        mediaLock.lock()
+        defer { mediaLock.unlock() }
+        var obsolete: [URL] = []
         try dbPool.write { db in
+            guard let row = try Row.fetchOne(db, sql: """
+                SELECT thumbnail_path, preview_meta_json FROM clip_items WHERE id = ?
+                """, arguments: [id]) else { return }
+            let meta = PreviewMetadata.fromJSONString(row["preview_meta_json"])
+            let thumbnails = [row["thumbnail_path"] as String?, meta.linkThumbnailPath, meta.linkFaviconPath]
+            let hashes = try String.fetchAll(db, sql: """
+                SELECT DISTINCT blob_hash FROM clip_representations
+                WHERE item_id = ? AND blob_hash IS NOT NULL
+                """, arguments: [id])
             try db.execute(sql: "DELETE FROM clip_items WHERE id = ?", arguments: [id])
+            // 备份中的文件名不可信；仅处理应用生成的哈希及单层缩略图文件名。
+            for hash in hashes where hash.count == 64 && hash.allSatisfy(\.isHexDigit) {
+                let used = try Int.fetchOne(db, sql: "SELECT 1 FROM clip_representations WHERE blob_hash = ? LIMIT 1", arguments: [hash])
+                if used == nil { obsolete.append(blobStore.blobURL(for: hash)) }
+            }
+            for name in thumbnails.compactMap({ $0 }) where name.hasSuffix(".jpg") && !name.contains("/") {
+                let used = try Int.fetchOne(db, sql: """
+                    SELECT 1 FROM clip_items WHERE thumbnail_path = ?
+                    OR CASE WHEN json_valid(preview_meta_json) THEN
+                        ? IN (json_extract(preview_meta_json, '$.linkThumbnailPath'),
+                              json_extract(preview_meta_json, '$.linkFaviconPath')) END
+                    LIMIT 1
+                    """, arguments: [name, name])
+                if used == nil { obsolete.append(blobStore.thumbnailURL(for: name)) }
+            }
         }
-        _ = try cleanupOrphanFiles()
+        // 提交成功后再删文件；失败的文件留给周期 GC 重试。
+        for url in obsolete { try? FileManager.default.removeItem(at: url) }
     }
 
     public func clearUnpinnedHistory() throws -> GCReport {
@@ -504,6 +543,8 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
         let trimmedTitle = firstLine.trimmingCharacters(in: .whitespacesAndNewlines)
         let newTitle = trimmedTitle.count <= 80 ? trimmedTitle : String(trimmedTitle.prefix(80)) + "…"
 
+        mediaLock.lock()
+        defer { mediaLock.unlock() }
         let blobHash: String? = newData.count > ClioConstants.inlineDataThresholdBytes
             ? try blobStore.writeBlob(newData)
             : nil
@@ -568,8 +609,18 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
         }
     }
 
-    public func updateLinkMetadata(itemID: String, title: String?, previewMeta: PreviewMetadata) throws {
-        let metaJSON = previewMeta.toJSONString()
+    public func updateLinkMetadata(itemID: String, title: String?, previewMeta: PreviewMetadata,
+                                   thumbnail: Data? = nil, favicon: Data? = nil) throws {
+        mediaLock.lock()
+        defer { mediaLock.unlock() }
+        var meta = previewMeta
+        if let thumbnail {
+            meta.linkThumbnailPath = try? saveThumbnailData(thumbnail, filename: "link-\(itemID).jpg")
+        }
+        if let favicon {
+            meta.linkFaviconPath = try? saveThumbnailData(favicon, filename: "fav-\(itemID).jpg")
+        }
+        let metaJSON = meta.toJSONString()
         try dbPool.write { db in
             if let title, !title.isEmpty {
                 try db.execute(
@@ -1164,16 +1215,18 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
         try fm.createDirectory(at: stagingDir, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: stagingDir) }
 
-        let snapshotDBURL = stagingDir.appendingPathComponent("clio.sqlite")
-        try dbPool.writeWithoutTransaction { db in
-            try db.execute(sql: "VACUUM INTO ?", arguments: [snapshotDBURL.path])
-        }
-
-        if fm.fileExists(atPath: blobStore.blobsDirectory.path) {
-            try fm.copyItem(at: blobStore.blobsDirectory, to: stagingDir.appendingPathComponent("Blobs"))
-        }
-        if fm.fileExists(atPath: blobStore.thumbnailsDirectory.path) {
-            try fm.copyItem(at: blobStore.thumbnailsDirectory, to: stagingDir.appendingPathComponent("Thumbnails"))
+        // 快照引用的文件在复制完成前不能被删除；耗时的压缩只访问临时目录。
+        try mediaLock.withLock {
+            let snapshotDBURL = stagingDir.appendingPathComponent("clio.sqlite")
+            try dbPool.writeWithoutTransaction { db in
+                try db.execute(sql: "VACUUM INTO ?", arguments: [snapshotDBURL.path])
+            }
+            if fm.fileExists(atPath: blobStore.blobsDirectory.path) {
+                try fm.copyItem(at: blobStore.blobsDirectory, to: stagingDir.appendingPathComponent("Blobs"))
+            }
+            if fm.fileExists(atPath: blobStore.thumbnailsDirectory.path) {
+                try fm.copyItem(at: blobStore.thumbnailsDirectory, to: stagingDir.appendingPathComponent("Thumbnails"))
+            }
         }
 
         if fm.fileExists(atPath: zipURL.path) {
@@ -1216,6 +1269,8 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
             ])
         }
 
+        mediaLock.lock()
+        defer { mediaLock.unlock() }
         // Copy blobs & thumbnails into live directories (non-destructive merge)
         let srcBlobs = stagingDir.appendingPathComponent("Blobs")
         if fm.fileExists(atPath: srcBlobs.path) {
@@ -1321,6 +1376,8 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
     }
 
     private func cleanupOrphanFiles() throws -> (blobs: Int, thumbnails: Int) {
+        mediaLock.lock()
+        defer { mediaLock.unlock() }
         let (referencedBlobs, referencedThumbs) = try dbPool.read { db -> (Set<String>, Set<String>) in
             let blobs = try String.fetchAll(
                 db,

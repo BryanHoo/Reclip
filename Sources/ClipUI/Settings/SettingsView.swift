@@ -35,6 +35,9 @@ final class SettingsViewModel: ObservableObject {
     @Published var isAccessibilityTrusted: Bool = false
     @Published var stats: StorageStats? = nil
     @Published var statusMessage: String? = nil
+    @Published var isMaintaining = false
+    private var statsTask: Task<Void, Never>?
+    private var scanTask: Task<Void, Never>?
 
     // Deduplication state
     @Published var dedupStrategy: DeduplicationStrategy
@@ -77,8 +80,6 @@ final class SettingsViewModel: ObservableObject {
         self.keepRicherFormatOnMerge = s.deduplicationPolicy.keepRicherFormatOnMerge
         self.launchAtLogin = (SMAppService.mainApp.status == .enabled)
         self.isAccessibilityTrusted = PasteExecutor.isAccessibilityTrusted(prompt: false)
-        refreshStats()
-        refreshDeduplicationState()
     }
 
     func saveGeneralSettings() {
@@ -225,22 +226,43 @@ final class SettingsViewModel: ObservableObject {
     }
 
     func refreshStats() {
-        stats = try? storage.storageStats()
+        statsTask?.cancel()
+        statsTask = Task { [storage] in
+            let snapshot = await Task.detached { try? storage.storageStats() }.value
+            guard !Task.isCancelled else { return }
+            stats = snapshot
+        }
+    }
+
+    private func maintain(_ action: String, changesData: Bool = true,
+                          operation: @escaping @Sendable (any ClipStorageProtocol) throws -> String) {
+        guard !isMaintaining else { return }
+        isMaintaining = true
+        statusMessage = nil
+        Task { [storage] in
+            defer { isMaintaining = false }
+            do {
+                statusMessage = try await Task.detached { try operation(storage) }.value
+                if changesData {
+                    refreshStats()
+                    if selectedTab == .deduplication { refreshDeduplicationState() }
+                    onDataChanged()
+                }
+            } catch {
+                statusMessage = "\(action)失败：\(error.localizedDescription)"
+            }
+        }
     }
 
     func runGCNow() {
         let count: Int? = maxItemCount == 0 ? nil : maxItemCount
         let days: Int? = maxAgeDays == 0 ? nil : maxAgeDays
-        do {
+        maintain("清理") { storage in
             let report = try storage.runGarbageCollection(
                 policy: RetentionPolicy(maxItemCount: count, maxAgeDays: days),
                 now: Date().timeIntervalSince1970
             )
-            refreshStats()
-            onDataChanged()
-            statusMessage = "已清理 \(report.deletedItemCount) 条过期记录、\(report.deletedBlobCount) 个孤立大文件"
-        } catch {
-            statusMessage = "清理失败：\(error.localizedDescription)"
+            return "已清理 \(report.deletedItemCount) 条过期记录、\(report.deletedBlobCount) 个孤立大文件"
         }
     }
 
@@ -253,13 +275,9 @@ final class SettingsViewModel: ObservableObject {
         alert.addButton(withTitle: "取消")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
 
-        do {
+        maintain("清空") { storage in
             let report = try storage.clearUnpinnedHistory()
-            refreshStats()
-            onDataChanged()
-            statusMessage = "已清空 \(report.deletedItemCount) 条未置顶历史记录"
-        } catch {
-            statusMessage = "清空失败：\(error.localizedDescription)"
+            return "已清空 \(report.deletedItemCount) 条未置顶历史记录"
         }
     }
 
@@ -272,11 +290,9 @@ final class SettingsViewModel: ObservableObject {
         panel.allowedContentTypes = [.zip]
         guard panel.runModal() == .OK, let url = panel.url else { return }
 
-        do {
+        maintain("导出", changesData: false) { storage in
             try storage.exportBackup(to: url)
-            statusMessage = "备份已导出至 \(url.lastPathComponent)"
-        } catch {
-            statusMessage = "导出失败：\(error.localizedDescription)"
+            return "备份已导出至 \(url.lastPathComponent)"
         }
     }
 
@@ -287,14 +303,9 @@ final class SettingsViewModel: ObservableObject {
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
 
-        do {
+        maintain("导入") { storage in
             let report = try storage.importBackup(from: url)
-            refreshStats()
-            refreshDeduplicationState()
-            onDataChanged()
-            statusMessage = "导入完成：新增 \(report.importedItems) 条记录、\(report.importedPinboards) 个看板"
-        } catch {
-            statusMessage = "导入失败：\(error.localizedDescription)"
+            return "导入完成：新增 \(report.importedItems) 条记录、\(report.importedPinboards) 个看板"
         }
     }
 
@@ -334,39 +345,48 @@ final class SettingsViewModel: ObservableObject {
     }
 
     func refreshDeduplicationState() {
-        dedupStats = try? storage.deduplicationStats()
         scanHistoricalDuplicates()
     }
 
     func scanHistoricalDuplicates() {
         let policy = currentDeduplicationPolicy
-        let storageRef = self.storage
+        scanTask?.cancel()
         isScanningDuplicates = true
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let report = try? storageRef.scanDuplicates(policy: policy)
-            let stats = try? storageRef.deduplicationStats()
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.isScanningDuplicates = false
-                self.duplicateScanReport = report
-                self.dedupStats = stats
-            }
+        scanTask = Task { [storage] in
+            let (report, stats) = await Task.detached {
+                (try? storage.scanDuplicates(policy: policy), try? storage.deduplicationStats())
+            }.value
+            guard !Task.isCancelled else { return }
+            isScanningDuplicates = false
+            duplicateScanReport = report
+            dedupStats = stats
         }
     }
 
     func mergeSingleDuplicateGroup(_ group: DuplicateGroup) {
-        do {
-            let report = try storage.mergeDuplicateGroups([group], keepRicherFormat: keepRicherFormatOnMerge)
-            refreshStats()
-            refreshDeduplicationState()
-            onDataChanged()
-            let bytesStr = ByteCountFormatter.string(fromByteCount: report.reclaimedBytes, countStyle: .file)
-            dedupStatusMessage = "已合并 1 组重复内容，清理 \(report.removedItemCount) 条冗余记录（释放约 \(bytesStr)）"
-        } catch {
-            dedupStatusMessage = "合并失败：\(error.localizedDescription)"
-        }
+        mergeGroups([group])
     }
 
+    private func mergeGroups(_ groups: [DuplicateGroup]) {
+        guard !isMaintaining, !isScanningDuplicates else { return }
+        isMaintaining = true
+        let keepRicher = keepRicherFormatOnMerge
+        Task { [storage] in
+            defer { isMaintaining = false }
+            do {
+                let report = try await Task.detached {
+                    try storage.mergeDuplicateGroups(groups, keepRicherFormat: keepRicher)
+                }.value
+                refreshStats()
+                refreshDeduplicationState()
+                onDataChanged()
+                let bytes = ByteCountFormatter.string(fromByteCount: report.reclaimedBytes, countStyle: .file)
+                dedupStatusMessage = "合并完成：处理 \(report.mergedGroupCount) 组、清理 \(report.removedItemCount) 条记录、保留 \(report.preservedPinboardLinks) 条看板归属（释放约 \(bytes)）"
+            } catch {
+                dedupStatusMessage = "合并失败：\(error.localizedDescription)"
+            }
+        }
+    }
     func mergeAllDuplicates() {
         guard let report = duplicateScanReport, !report.groups.isEmpty else { return }
         let alert = NSAlert()
@@ -378,16 +398,7 @@ final class SettingsViewModel: ObservableObject {
         alert.addButton(withTitle: "取消")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
 
-        do {
-            let cleanup = try storage.mergeDuplicateGroups(report.groups, keepRicherFormat: keepRicherFormatOnMerge)
-            refreshStats()
-            refreshDeduplicationState()
-            onDataChanged()
-            let reclaimedStr = ByteCountFormatter.string(fromByteCount: cleanup.reclaimedBytes, countStyle: .file)
-            dedupStatusMessage = "合并完成：处理 \(cleanup.mergedGroupCount) 组、清理 \(cleanup.removedItemCount) 条冗余记录、保留 \(cleanup.preservedPinboardLinks) 条看板归属（释放约 \(reclaimedStr)）"
-        } catch {
-            dedupStatusMessage = "合并失败：\(error.localizedDescription)"
-        }
+        mergeGroups(report.groups)
     }
 }
 
@@ -619,13 +630,13 @@ struct SettingsView: View {
                         case .general:
                             generalTab
                         case .deduplication:
-                            deduplicationTab
+                            deduplicationTab.disabled(viewModel.isMaintaining)
                         case .shortcuts:
                             shortcutsTab
                         case .privacy:
                             privacyTab
                         case .storage:
-                            storageTab
+                            storageTab.disabled(viewModel.isMaintaining)
                         }
                     }
                     .padding(20)
@@ -1290,7 +1301,9 @@ struct SettingsView: View {
                 }
             }
 
-            if let msg = viewModel.statusMessage {
+            if viewModel.isMaintaining {
+                ProgressView().controlSize(.small)
+            } else if let msg = viewModel.statusMessage {
                 HStack(spacing: 6) {
                     Image(systemName: "checkmark.circle.fill")
                         .foregroundStyle(.green)

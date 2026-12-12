@@ -44,16 +44,32 @@ public final class PasteExecutor: @unchecked Sendable {
         targetApplication: NSRunningApplication?,
         completion: (@MainActor (PasteResult) -> Void)? = nil
     ) {
-        do {
-            try writeToPasteboard(item: item, mode: mode)
-            if moveToTopOnPaste {
-                try? storage.touchItem(id: item.id, at: Date().timeIntervalSince1970)
+        let changeCount = NSPasteboard.general.changeCount
+        Task { [storage] in
+            do {
+                let reps = try await Task.detached(priority: .userInitiated) {
+                    try Self.prepareRepresentations(item: item, mode: mode, storage: storage)
+                }.value
+                // 加载大文件时，用户可能已复制新内容，不能覆盖新的剪贴板。
+                guard NSPasteboard.general.changeCount == changeCount else {
+                    completion?(.failed("剪贴板内容已变化"))
+                    return
+                }
+                try writeToPasteboard(item: item, mode: mode, representations: reps)
+                if moveToTopOnPaste {
+                    let timestamp = Date().timeIntervalSince1970
+                    Task.detached { try? storage.touchItem(id: item.id, at: timestamp) }
+                }
+                finishPaste(simulatePaste: simulatePaste, targetApplication: targetApplication, completion: completion)
+            } catch {
+                completion?(.failed(error.localizedDescription))
             }
-        } catch {
-            completion?(.failed(error.localizedDescription))
-            return
         }
+    }
 
+    @MainActor
+    private func finishPaste(simulatePaste: Bool, targetApplication: NSRunningApplication?,
+                             completion: (@MainActor (PasteResult) -> Void)?) {
         // Release app activation immediately so the target app regains keyboard focus cleanly
         if NSApplication.shared.isActive {
             NSApplication.shared.deactivate()
@@ -80,51 +96,48 @@ public final class PasteExecutor: @unchecked Sendable {
         }
     }
 
-    @MainActor
-    private func writeToPasteboard(item: ClipItem, mode: PasteMode) throws {
-        let pb = NSPasteboard.general
-        pb.clearContents()
-
-        let internalType = NSPasteboard.PasteboardType(ClioConstants.internalSourceUTI)
-
-        switch mode {
-        case .plainText:
-            let text = item.plainText ?? item.title
-            pb.setString(text, forType: .string)
-            pb.setData(Data([1]), forType: internalType)
-
-        case .originalFormat:
-            let reps = try storage.fetchRepresentations(forItemID: item.id)
-
-            if item.contentType == .file, let paths = item.previewMeta.filePaths, !paths.isEmpty {
-                let urls = paths.map { URL(fileURLWithPath: $0) as NSURL }
-                pb.writeObjects(urls)
-                pb.setData(Data([1]), forType: internalType)
-            } else if !reps.isEmpty {
-                let pbItem = NSPasteboardItem()
-                var wroteAny = false
-                for rep in reps {
-                    if let data = try storage.loadRepresentationData(rep) {
-                        pbItem.setData(data, forType: NSPasteboard.PasteboardType(rep.uti))
-                        wroteAny = true
-                    }
-                }
-                pbItem.setData(Data([1]), forType: internalType)
-                if wroteAny {
-                    pb.writeObjects([pbItem])
-                } else if let text = item.plainText {
-                    pb.setString(text, forType: .string)
-                    pb.setData(Data([1]), forType: internalType)
-                }
-            } else if let text = item.plainText {
-                pb.setString(text, forType: .string)
-                pb.setData(Data([1]), forType: internalType)
-            }
+    static func prepareRepresentations(item: ClipItem, mode: PasteMode,
+                                       storage: any ClipStorageProtocol) throws -> [ClipRepresentationInput] {
+        if mode == .plainText || (item.contentType == .file && item.previewMeta.filePaths?.isEmpty == false) {
+            return []
         }
-
-        monitor?.markInternalChangeCount(pb.changeCount)
+        let reps = try storage.fetchRepresentations(forItemID: item.id)
+        let loaded = try reps.compactMap { rep -> ClipRepresentationInput? in
+            guard let data = try storage.loadRepresentationData(rep) else { return nil }
+            return ClipRepresentationInput(uti: rep.uti, data: data)
+        }
+        if loaded.isEmpty && item.plainText == nil { throw CocoaError(.fileReadNoSuchFile) }
+        return loaded
     }
 
+    @MainActor
+    private func writeToPasteboard(item: ClipItem, mode: PasteMode, representations: [ClipRepresentationInput]) throws {
+        let pb = NSPasteboard.general
+        let marker = NSPasteboard.PasteboardType(ClioConstants.internalSourceUTI)
+        if mode == .originalFormat, item.contentType == .file, let paths = item.previewMeta.filePaths, !paths.isEmpty {
+            let urls = paths.map { URL(fileURLWithPath: $0) as NSURL }
+            pb.clearContents()
+            guard pb.writeObjects(urls) else { throw CocoaError(.fileWriteUnknown) }
+            pb.setData(Data([1]), forType: marker)
+        } else {
+            let prepared = NSPasteboardItem()
+            if representations.isEmpty {
+                guard prepared.setString(item.plainText ?? item.title, forType: .string) else {
+                    throw CocoaError(.fileWriteUnknown)
+                }
+            } else {
+                for rep in representations {
+                    guard prepared.setData(rep.data, forType: NSPasteboard.PasteboardType(rep.uti)) else {
+                        throw CocoaError(.fileWriteUnknown)
+                    }
+                }
+            }
+            prepared.setData(Data([1]), forType: marker)
+            pb.clearContents()
+            guard pb.writeObjects([prepared]) else { throw CocoaError(.fileWriteUnknown) }
+        }
+        monitor?.markInternalChangeCount(pb.changeCount)
+    }
     /// Maccy-verified HID tap Cmd+V injection (reliable across browsers, Electron, terminals & native inputs).
     private static func postCommandV() -> Bool {
         guard let source = CGEventSource(stateID: .hidSystemState) else {

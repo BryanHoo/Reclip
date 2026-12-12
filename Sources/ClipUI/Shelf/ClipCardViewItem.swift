@@ -824,7 +824,8 @@ public final class ClipCardViewItem: NSCollectionViewItem {
             let font: NSFont = item.contentType == .code
                 ? .monospacedSystemFont(ofSize: 11.5, weight: .regular)
                 : .systemFont(ofSize: 12.5, weight: .regular)
-            textPreviewLabel.attributedStringValue = Self.styledBodyText(rawText, font: font)
+            // 卡片仅排版可见片段，预览和粘贴仍用原文。
+            textPreviewLabel.attributedStringValue = Self.styledBodyText(String(rawText.prefix(1024)), font: font)
             let count = meta.charCount ?? rawText.count
             bottomMetaLabel.stringValue = "\(count) 个字符"
 

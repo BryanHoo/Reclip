@@ -201,9 +201,14 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
         alert.addButton(withTitle: "清空")
         alert.addButton(withTitle: "取消")
         if alert.runModal() == .alertFirstButtonReturn {
-            if let report = try? storage.clearUnpinnedHistory() {
-                onHistoryCleared()
-                ToastHUD.shared.show(message: "已清理 \(report.deletedItemCount) 条历史记录", duration: 1.8)
+            Task { [storage] in
+                do {
+                    let report = try await Task.detached { try storage.clearUnpinnedHistory() }.value
+                    onHistoryCleared()
+                    ToastHUD.shared.show(message: "已清理 \(report.deletedItemCount) 条历史记录", duration: 1.8)
+                } catch {
+                    ToastHUD.shared.show(message: "清理失败：\(error.localizedDescription)", duration: 2)
+                }
             }
         }
     }
