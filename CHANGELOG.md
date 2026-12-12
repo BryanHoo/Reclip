@@ -1,5 +1,12 @@
 # 更新日志
 
+## [0.5.2](https://github.com/BryanHoo/Reclip/releases/tag/v0.5.2) - 2026-12-12
+
+### 兼容性修复
+
+- 多显示器下，呼出卡片台时优先跟随前台窗口。卡片台以非激活面板打开，避免切回设置窗口所在的桌面。
+- 向 Ghostty、Terminal 或 iTerm2 原格式直贴图片时，提供临时文件路径并保留图片数据。只有 TIFF 的截图会优先转换为 PNG 文件。
+
 ## [0.5.1](https://github.com/BryanHoo/Reclip/releases/tag/v0.5.1) - 2026-12-12
 
 ### 性能与稳定性
