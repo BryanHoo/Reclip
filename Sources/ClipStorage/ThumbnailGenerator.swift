@@ -22,7 +22,8 @@ public enum ThumbnailGenerator {
         maxPixelSize: Int = ClioConstants.thumbnailMaxPixelSize,
         compressionQuality: Double = 0.82
     ) -> ThumbnailResult? {
-        guard let source = CGImageSourceCreateWithData(imageData as CFData, nil) else {
+        let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithData(imageData as CFData, sourceOptions) else {
             return nil
         }
 

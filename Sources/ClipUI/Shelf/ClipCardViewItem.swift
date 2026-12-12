@@ -141,7 +141,13 @@ public final class ClipCardViewItem: NSCollectionViewItem {
     private let shortcutPillView = NSView()
     private let shortcutOverlay = NSTextField(labelWithString: "")
 
-    private var currentItemID: String?
+    private var thumbnailTask: Task<Void, Never>?
+    private static let thumbnailCache: NSCache<NSURL, NSImage> = {
+        let cache = NSCache<NSURL, NSImage>()
+        cache.totalCostLimit = 24 * 1024 * 1024
+        cache.countLimit = 64
+        return cache
+    }()
     private var currentIndex: Int = 0
     private var isHovered: Bool = false
     private var showsShortcutHint: Bool = false
@@ -559,6 +565,11 @@ public final class ClipCardViewItem: NSCollectionViewItem {
 
     public override func prepareForReuse() {
         super.prepareForReuse()
+        thumbnailTask?.cancel()
+        thumbnailTask = nil
+        imagePreviewView.image = nil
+        fileImagePreviewView.image = nil
+        linkThumbView.image = nil
         resetPasteAnimationState()
     }
 
@@ -735,7 +746,8 @@ public final class ClipCardViewItem: NSCollectionViewItem {
         showShortcutHint: Bool = false
     ) {
         resetPasteAnimationState()
-        currentItemID = item.id
+        thumbnailTask?.cancel()
+        thumbnailTask = nil
         currentIndex = index
         showsShortcutHint = showShortcutHint
         let meta = item.previewMeta
@@ -847,44 +859,14 @@ public final class ClipCardViewItem: NSCollectionViewItem {
                 imageSizeLabel.stringValue = sizeStr.isEmpty ? "图片" : sizeStr
             }
 
-            let expectedID = item.id
-            let thumbPath = item.thumbnailPath
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                var loadedImage: NSImage?
-                // 1. Try fast pre-generated 480px thumbnail first
-                if let thumbPath {
-                    let url = storage.thumbnailURL(for: thumbPath)
-                    loadedImage = NSImage(contentsOf: url)
-                }
-                // 2. Fallback: load directly from stored image representations (PNG / JPEG / TIFF)
-                if loadedImage == nil, let reps = try? storage.fetchRepresentations(forItemID: expectedID) {
-                    let orderedUTIs = ["public.png", "public.jpeg", "public.tiff"]
-                    for uti in orderedUTIs {
-                        if let rep = reps.first(where: { $0.uti == uti }),
-                           let data = try? storage.loadRepresentationData(rep),
-                           let img = Self.downsampledImage(from: data, maxPixelSize: 480) ?? NSImage(data: data) {
-                            loadedImage = img
-                            break
-                        }
-                    }
-                }
-                let decodedPixels: (Int, Int)? = {
-                    guard knownW <= 0 || knownH <= 0,
-                          let cg = loadedImage?.cgImage(forProposedRect: nil, context: nil, hints: nil),
-                          cg.width > 0, cg.height > 0 else {
-                        return nil
-                    }
-                    return (cg.width, cg.height)
-                }()
-                DispatchQueue.main.async {
-                    guard let self, self.currentItemID == expectedID else { return }
-                    self.imagePreviewView.image = loadedImage
-                    if let (pw, ph) = decodedPixels {
-                        self.imageSizeLabel.stringValue = sizeStr.isEmpty ? "\(pw) × \(ph)" : "\(pw) × \(ph) · \(sizeStr)"
-                    }
+            loadThumbnail(url: item.thumbnailPath.map { storage.thumbnailURL(for: $0) },
+                          fallbackID: item.id, storage: storage) { [weak self] image in
+                self?.imagePreviewView.image = image
+                if knownW <= 0 || knownH <= 0 {
+                    let dimensions = "\(Int(image.size.width)) × \(Int(image.size.height))"
+                    self?.imageSizeLabel.stringValue = sizeStr.isEmpty ? dimensions : "\(dimensions) · \(sizeStr)"
                 }
             }
-
         case .color:
             colorSwatchView.isHidden = false
             let swatchColor = Self.color(fromHex: meta.colorHex) ?? .systemBlue
@@ -901,37 +883,22 @@ public final class ClipCardViewItem: NSCollectionViewItem {
 
             if paths.count == 1,
                let singlePath = paths.first,
-               Self.isImageFilePath(singlePath),
-               FileManager.default.fileExists(atPath: singlePath) {
-                // Show real thumbnail preview + filename & pixel dimensions for local image files (e.g. CleanShot)
+               Self.isImageFilePath(singlePath) {
                 fileImagePreviewView.isHidden = false
                 let url = URL(fileURLWithPath: singlePath)
                 let fileName = url.lastPathComponent
                 fileNameLabel.stringValue = fileName
-
-                let expectedID = item.id
-                DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                    let img = Self.downsampledImage(fromFileURL: url, maxPixelSize: 480) ?? NSImage(contentsOf: url)
-                    var dimText: String?
-                    if let src = CGImageSourceCreateWithURL(url as CFURL, nil),
-                       let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
-                       let pw = props[kCGImagePropertyPixelWidth] as? Int,
-                       let ph = props[kCGImagePropertyPixelHeight] as? Int,
-                       pw > 0, ph > 0 {
-                        dimText = "\(fileName) · \(pw) × \(ph)"
-                    }
-                    DispatchQueue.main.async {
-                        guard let self, self.currentItemID == expectedID else { return }
-                        if let img {
-                            self.fileImagePreviewView.image = img
-                            if let dimText {
-                                self.fileNameLabel.stringValue = dimText
-                            }
-                        } else {
-                            self.fileImagePreviewView.isHidden = true
-                            self.fileIconView.isHidden = false
-                            self.fileIconView.image = NSWorkspace.shared.icon(forFile: singlePath)
-                        }
+                // 外部文件可能原地修改，不复用应用内的缩略图缓存。
+                thumbnailTask = Task { [weak self] in
+                    let (image, dimensions) = await Self.fileThumbnail(url: url)
+                    guard let self, !Task.isCancelled else { return }
+                    if let image {
+                        self.fileImagePreviewView.image = Self.previewImage(image)
+                        if let dimensions { self.fileNameLabel.stringValue = "\(fileName) · \(dimensions)" }
+                    } else {
+                        self.fileImagePreviewView.isHidden = true
+                        self.fileIconView.isHidden = false
+                        self.fileIconView.image = NSWorkspace.shared.icon(forFile: singlePath)
                     }
                 }
             } else {
@@ -951,14 +918,8 @@ public final class ClipCardViewItem: NSCollectionViewItem {
                 linkOGContainer.isHidden = false
                 linkTitleLabel.stringValue = meta.linkTitle ?? meta.linkDomain ?? item.title
                 linkURLLabel.stringValue = displayURL
-                let url = storage.thumbnailURL(for: thumbPath)
-                let expectedID = item.id
-                DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                    let img = NSImage(contentsOf: url)
-                    DispatchQueue.main.async {
-                        guard let self, self.currentItemID == expectedID else { return }
-                        self.linkThumbView.image = img
-                    }
+                loadThumbnail(url: storage.thumbnailURL(for: thumbPath), storage: storage) { [weak self] image in
+                    self?.linkThumbView.image = image
                 }
             } else {
                 linkFallbackContainer.isHidden = false
@@ -983,29 +944,66 @@ public final class ClipCardViewItem: NSCollectionViewItem {
         return imageFileExtensions.contains(ext)
     }
 
-    nonisolated private static func downsampledImage(from data: Data, maxPixelSize: Int) -> NSImage? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-        return thumbnailFromSource(source, maxPixelSize: maxPixelSize)
+    private func loadThumbnail(url: URL?, fallbackID: String? = nil, storage: any ClipStorageProtocol,
+                               display: @escaping @MainActor (NSImage) -> Void) {
+        if let url, let image = Self.thumbnailCache.object(forKey: url as NSURL) {
+            display(image)
+            return
+        }
+        thumbnailTask = Task {
+            guard let pixels = await Self.decodeThumbnail(url: url, itemID: fallbackID, storage: storage),
+                  !Task.isCancelled else { return }
+            let image = Self.previewImage(pixels)
+            if let url {
+                // 以实际解码字节数计费，而非压缩文件大小。
+                Self.thumbnailCache.setObject(image, forKey: url as NSURL, cost: pixels.bytesPerRow * pixels.height)
+            }
+            display(image)
+        }
     }
 
-    nonisolated private static func downsampledImage(fromFileURL url: URL, maxPixelSize: Int) -> NSImage? {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
-        return thumbnailFromSource(source, maxPixelSize: maxPixelSize)
+    private static func previewImage(_ pixels: CGImage) -> NSImage {
+        NSImage(cgImage: pixels, size: NSSize(width: pixels.width, height: pixels.height))
     }
 
-    nonisolated private static func thumbnailFromSource(_ source: CGImageSource, maxPixelSize: Int) -> NSImage? {
+    nonisolated private static func decodeThumbnail(url: URL?, itemID: String?,
+                                                    storage: any ClipStorageProtocol) async -> CGImage? {
+        guard !Task.isCancelled else { return nil }
+        let options = [kCGImageSourceShouldCache: false] as CFDictionary
+        if let url, let source = CGImageSourceCreateWithURL(url as CFURL, options),
+           let image = thumbnailFromSource(source) { return image }
+        guard !Task.isCancelled, let itemID,
+              let reps = try? storage.fetchRepresentations(forItemID: itemID) else { return nil }
+        for uti in ["public.png", "public.jpeg", "public.tiff"] {
+            guard !Task.isCancelled else { return nil }
+            if let rep = reps.first(where: { $0.uti == uti }),
+               let data = try? storage.loadRepresentationData(rep),
+               let source = CGImageSourceCreateWithData(data as CFData, options),
+               let image = thumbnailFromSource(source) { return image }
+        }
+        return nil
+    }
+
+    nonisolated private static func fileThumbnail(url: URL) async -> (CGImage?, String?) {
+        let options = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard !Task.isCancelled, let source = CGImageSourceCreateWithURL(url as CFURL, options),
+              let image = thumbnailFromSource(source) else { return (nil, nil) }
+        guard let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = props[kCGImagePropertyPixelWidth] as? Int,
+              let height = props[kCGImagePropertyPixelHeight] as? Int else { return (image, nil) }
+        return (image, "\(width) × \(height)")
+    }
+
+    nonisolated private static func thumbnailFromSource(_ source: CGImageSource) -> CGImage? {
+        guard !Task.isCancelled else { return nil }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
+            kCGImageSourceThumbnailMaxPixelSize: ClioConstants.thumbnailMaxPixelSize
         ]
-        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
-            return nil
-        }
-        return NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }
-
     private static func styledBodyText(_ text: String, font: NSFont) -> NSAttributedString {
         let style = NSMutableParagraphStyle()
         style.lineHeightMultiple = 1.22

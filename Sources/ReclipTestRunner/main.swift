@@ -474,8 +474,24 @@ let tests: [(name: String, body: () throws -> Void)] = [
     }),
 
     ("VisionOCRWorker: local Apple Vision offline text recognition", {
+        let (db, dir) = try makeTempDB()
+        defer { try? FileManager.default.removeItem(at: dir) }
         let png = makeTextPNG(text: "CLIO 2026")
-        let recognized = VisionOCRWorker.recognizeText(from: png) ?? ""
+        let item = try db.upsertClip(NewClipPayload(
+            contentHash: "ocr", contentType: .image, title: "OCR",
+            representations: [
+                ClipRepresentationInput(uti: "public.utf8-plain-text", data: Data("text".utf8)),
+                ClipRepresentationInput(uti: "public.png", data: png)
+            ], imageDataForThumbnail: png
+        )).item
+        let worker = VisionOCRWorker(storage: db)
+        let completed = DispatchSemaphore(value: 0)
+        worker.onOCRCompleted = { id, _ in
+            if id == item.id { completed.signal() }
+        }
+        worker.enqueueOCR(forItemID: item.id)
+        try assertTrue(completed.wait(timeout: .now() + 90) == .success, "OCR timed out")
+        let recognized = try db.fetchItem(id: item.id)?.ocrText ?? ""
         try assertTrue(recognized.uppercased().contains("CLIO"), "Expected Vision OCR to recognize 'CLIO', got: '\(recognized)'")
     }),
 
@@ -659,7 +675,7 @@ let tests: [(name: String, body: () throws -> Void)] = [
         try assertEqual(uk1, uk2, "Equivalent URLs should produce identical dedup key")
 
         // Image pixel hash: same image in PNG vs TIFF
-        let pngData = makeSamplePNG(width: 120, height: 80)
+        let pngData = makeSamplePNG(width: 800, height: 600)
         let rep = NSBitmapImageRep(data: pngData)!
         let tiffData = rep.tiffRepresentation!
         let pngPx = ImagePixelHasher.pixelHash(from: pngData)
@@ -684,6 +700,9 @@ let tests: [(name: String, body: () throws -> Void)] = [
         ), policy: policy)
         try assertEqual(img2.wasDeduplicated, true)
         try assertEqual(img2.item.id, img1.item.id)
+        try assertTrue(tiffData.count > ClioConstants.inlineDataThresholdBytes)
+        let tiffHash = BlobStore.sha256Hex(for: tiffData)
+        try assertTrue(try db.blobStore.readBlob(hash: tiffHash) == nil, "Duplicate TIFF must not leave an orphan blob")
     }),
 
     ("Deduplication: historical scan & merge preserves Pinboards, OCR, customTitle & cleans orphans", {

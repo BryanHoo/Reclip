@@ -6,14 +6,15 @@ import Foundation
 @MainActor
 public final class StatusBarController: NSObject, NSMenuDelegate {
     private let statusItem: NSStatusItem
-    private let privacyGuard: PrivacyGuard
+    private let monitor: PasteboardMonitor
+    private var privacyGuard: PrivacyGuard { monitor.privacyGuard }
     private let storage: any ClipStorageProtocol
     private let onToggleShelf: () -> Void
     private let onOpenSettings: () -> Void
     private let onHistoryCleared: () -> Void
 
     public init(
-        privacyGuard: PrivacyGuard,
+        monitor: PasteboardMonitor,
         storage: any ClipStorageProtocol,
         isVisible: Bool = true,
         onToggleShelf: @escaping () -> Void,
@@ -21,12 +22,13 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
         onHistoryCleared: @escaping () -> Void
     ) {
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        self.privacyGuard = privacyGuard
+        self.monitor = monitor
         self.storage = storage
         self.onToggleShelf = onToggleShelf
         self.onOpenSettings = onOpenSettings
         self.onHistoryCleared = onHistoryCleared
         super.init()
+        monitor.onMonitoringChanged = { [weak self] in self?.updateIcon() }
 
         statusItem.isVisible = isVisible
         updateIcon()
@@ -165,27 +167,27 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
         onOpenSettings()
     }
 
+    public func togglePause() {
+        if privacyGuard.isPaused { handleResume() } else { handlePauseManual() }
+    }
+
     @objc private func handleResume() {
-        privacyGuard.resume()
-        updateIcon()
+        monitor.resume()
         ToastHUD.shared.show(message: "已恢复剪贴板监听", duration: 1.5)
     }
 
     @objc private func handlePause15m() {
-        privacyGuard.pause(for: .fifteenMinutes)
-        updateIcon()
+        monitor.pause(for: .fifteenMinutes)
         ToastHUD.shared.show(message: "已暂停剪贴板监听 15 分钟", duration: 1.8)
     }
 
     @objc private func handlePause1h() {
-        privacyGuard.pause(for: .oneHour)
-        updateIcon()
+        monitor.pause(for: .oneHour)
         ToastHUD.shared.show(message: "已暂停剪贴板监听 1 小时", duration: 1.8)
     }
 
     @objc private func handlePauseManual() {
-        privacyGuard.pause(for: .untilResumed)
-        updateIcon()
+        monitor.pause(for: .untilResumed)
         ToastHUD.shared.show(message: "已暂停剪贴板监听（需手动恢复）", duration: 1.8)
     }
 

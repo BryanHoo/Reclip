@@ -73,7 +73,7 @@ final class DependencyContainer {
 
         let settingsWin = self.settingsWindowController
         self.statusBarController = StatusBarController(
-            privacyGuard: privacyGuard,
+            monitor: monitor,
             storage: storage,
             isVisible: initialSettings.showMenuBarIcon,
             onToggleShelf: { [weak shelf] in
@@ -96,14 +96,7 @@ final class DependencyContainer {
             guardEngine.isPaused
         }
         self.shelfController.onTogglePause = { [weak statusBar] in
-            if guardEngine.isPaused {
-                guardEngine.resume()
-                ToastHUD.shared.show(message: "已恢复剪贴板监听", duration: 1.5)
-            } else {
-                guardEngine.pause(for: .untilResumed)
-                ToastHUD.shared.show(message: "已暂停剪贴板监听（需手动恢复）", duration: 1.8)
-            }
-            statusBar?.updateIcon()
+            statusBar?.togglePause()
         }
 
         // Live refresh shelf when clipboard, OCR, or link metadata updates
@@ -179,6 +172,7 @@ final class DependencyContainer {
                 self?.runRetentionGC()
             }
         }
+        gcTimer?.tolerance = 180
     }
 
     func stopServices() {

@@ -4,7 +4,7 @@ import Foundation
 /// Phase 2 placeholder for local Apple Vision OCR pipeline.
 public final class NoOpOCRWorker: OCRServiceProtocol, Sendable {
     public init() {}
-    public func enqueueOCR(for item: ClipItem, imageData: Data) {
+    public func enqueueOCR(forItemID itemID: String) {
         // Implemented in Phase 2 (Vision VNRecognizeTextRequest)
     }
 }

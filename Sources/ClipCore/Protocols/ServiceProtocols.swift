@@ -90,7 +90,7 @@ public protocol ClipStorageProtocol: Sendable {
 
 /// Phase 2: Local Vision OCR service protocol
 public protocol OCRServiceProtocol: Sendable {
-    func enqueueOCR(for item: ClipItem, imageData: Data)
+    func enqueueOCR(forItemID itemID: String)
 }
 
 /// Phase 2: Asynchronous Link OG/Favicon metadata worker protocol

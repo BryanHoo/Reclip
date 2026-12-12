@@ -40,39 +40,19 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
     }
 
     public func upsertClip(_ payload: NewClipPayload, policy: DeduplicationPolicy) throws -> UpsertResult {
-        mediaLock.lock()
-        defer { mediaLock.unlock() }
-        var preparedReps: [(uti: String, inlineData: Data?, blobHash: String?, byteSize: Int64)] = []
-        var totalByteSize: Int64 = 0
-
-        for rep in payload.representations {
-            let size = Int64(rep.data.count)
-            totalByteSize += size
-            if rep.data.count > ClioConstants.inlineDataThresholdBytes {
-                let hash = try blobStore.writeBlob(rep.data)
-                preparedReps.append((rep.uti, nil, hash, size))
-            } else {
-                preparedReps.append((rep.uti, rep.data, nil, size))
-            }
-        }
-
         var meta = payload.previewMeta
-        if payload.contentType == .image, meta.imagePixelHash == nil {
-            let imgBytes = payload.imageDataForThumbnail ?? payload.representations.first?.data
-            if let imgBytes, let pxHash = ImagePixelHasher.pixelHash(from: imgBytes) {
-                meta.imagePixelHash = pxHash
+        if payload.contentType == .image, policy.deduplicateImagesByPixels, meta.imagePixelHash == nil {
+            // 相同编码的图片可以沿用历史指纹；跨编码时仍按旧算法比较像素。
+            let json = try dbPool.read { db in
+                try String.fetchOne(db, sql: """
+                    SELECT preview_meta_json FROM clip_items
+                    WHERE content_hash = ? AND content_type = 'image' LIMIT 1
+                    """, arguments: [payload.contentHash])
             }
-        }
-
-        var generatedThumbnailPath: String?
-        let candidateID = UUID().uuidString
-
-        if let imgData = payload.imageDataForThumbnail,
-           let thumbResult = ThumbnailGenerator.generateThumbnail(from: imgData) {
-            let filename = "\(candidateID).jpg"
-            generatedThumbnailPath = try blobStore.writeThumbnail(thumbResult.jpegData, filename: filename)
-            if meta.imageWidth == nil { meta.imageWidth = thumbResult.originalWidth }
-            if meta.imageHeight == nil { meta.imageHeight = thumbResult.originalHeight }
+            meta.imagePixelHash = PreviewMetadata.fromJSONString(json).imagePixelHash
+            if meta.imagePixelHash == nil, let bytes = payload.imageDataForThumbnail ?? payload.representations.first?.data {
+                meta.imagePixelHash = ImagePixelHasher.pixelHash(from: bytes)
+            }
         }
 
         let effectiveDedupKey: String
@@ -86,12 +66,16 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
                 filePaths: meta.filePaths,
                 imagePixelHash: meta.imagePixelHash,
                 fallbackHash: payload.contentHash,
-                fallbackData: payload.representations.first?.data,
+                fallbackData: payload.imageDataForThumbnail ?? payload.representations.first?.data,
                 policy: policy
             )
         }
 
-        return try dbPool.write { db in
+        var preparedReps: [(uti: String, inlineData: Data?, blobHash: String?, byteSize: Int64)] = []
+        var totalByteSize: Int64 = 0
+        var generatedThumbnailPath: String?
+
+        func mergeDuplicate(in db: Database, beforePreparation: Bool) throws -> UpsertResult? {
             if policy.isEnabled,
                let existingRow = try findMatchingDuplicateRow(
                    in: db,
@@ -100,6 +84,9 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
                    timestamp: payload.timestamp,
                    policy: policy
                ) {
+                if beforePreparation && (existingRow["content_type"] as String) != ContentType.image.rawValue {
+                    return nil
+                }
                 if let thumb = generatedThumbnailPath {
                     try? FileManager.default.removeItem(at: blobStore.thumbnailURL(for: thumb))
                 }
@@ -170,6 +157,39 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
                 return UpsertResult(item: Self.clipItem(from: updatedRow), wasDeduplicated: true)
             }
 
+            return nil
+        }
+
+        // 同类型图片合并不需要升级格式。先在短事务内尝试合并，避免生成无用的原图和缩略图。
+        if payload.contentType == .image, policy.isEnabled,
+           let result = try dbPool.write({ try mergeDuplicate(in: $0, beforePreparation: true) }) {
+            return result
+        }
+
+        mediaLock.lock()
+        defer { mediaLock.unlock() }
+        for rep in payload.representations {
+            let size = Int64(rep.data.count)
+            totalByteSize += size
+            if rep.data.count > ClioConstants.inlineDataThresholdBytes {
+                let hash = try blobStore.writeBlob(rep.data)
+                preparedReps.append((rep.uti, nil, hash, size))
+            } else {
+                preparedReps.append((rep.uti, rep.data, nil, size))
+            }
+        }
+
+        let candidateID = UUID().uuidString
+        if let imgData = payload.imageDataForThumbnail,
+           let thumbResult = ThumbnailGenerator.generateThumbnail(from: imgData) {
+            let filename = "\(candidateID).jpg"
+            generatedThumbnailPath = try blobStore.writeThumbnail(thumbResult.jpegData, filename: filename)
+            if meta.imageWidth == nil { meta.imageWidth = thumbResult.originalWidth }
+            if meta.imageHeight == nil { meta.imageHeight = thumbResult.originalHeight }
+        }
+
+        return try dbPool.write { db in
+            if let result = try mergeDuplicate(in: db, beforePreparation: false) { return result }
             let metaJSON = meta.toJSONString()
             try db.execute(
                 sql: """
@@ -1115,7 +1135,11 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
            meta.imagePixelHash == nil {
             if let repRow = try? Row.fetchOne(
                 db,
-                sql: "SELECT inline_data, blob_hash FROM clip_representations WHERE item_id = ? ORDER BY id ASC LIMIT 1",
+                sql: """
+                    SELECT inline_data, blob_hash FROM clip_representations
+                    WHERE item_id = ? AND uti IN ('public.png', 'public.tiff', 'public.jpeg')
+                    ORDER BY id ASC LIMIT 1
+                    """,
                 arguments: [item.id]
             ) {
                 let inlineData: Data? = repRow["inline_data"]

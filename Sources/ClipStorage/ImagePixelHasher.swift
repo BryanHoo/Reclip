@@ -9,7 +9,9 @@ public enum ImagePixelHasher {
     /// Computes a deterministic SHA-256 fingerprint from decoded image dimensions and normalized 64x64 RGBA pixels.
     /// Identical visual images encoded in different formats (PNG vs TIFF vs JPEG) produce the same pixel hash.
     public static func pixelHash(from imageData: Data) -> String? {
-        guard let source = CGImageSourceCreateWithData(imageData as CFData, nil),
+        // 保持原有采样算法以兼容历史指纹，绘制后不保留完整位图缓存。
+        let options = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithData(imageData as CFData, options),
               let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
             return nil
         }

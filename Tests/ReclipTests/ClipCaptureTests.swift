@@ -1,5 +1,7 @@
+import AppKit
 import ClipCapture
 import ClipCore
+import ClipStorage
 import Foundation
 import Testing
 
@@ -40,6 +42,42 @@ struct ClipCaptureTests {
 
         guardEngine.resume()
         #expect(guardEngine.shouldIgnore(pasteboardTypes: ["public.utf8-plain-text"], sourceBundleID: "com.apple.Notes", now: t0) == false)
+    }
+
+    @MainActor
+    @Test("Timed and manual resume skip clipboard changes made while paused")
+    func pausedMonitor() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let db = try DatabaseManager(baseDirectory: dir)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let monitor = PasteboardMonitor(storage: db, pasteboard: board, privacyGuard: PrivacyGuard(ignoredBundleIDs: []))
+        monitor.start()
+        defer { monitor.stop() }
+        monitor.pause(for: .untilResumed)
+        board.clearContents()
+        board.setString("private", forType: .string)
+        monitor.resume()
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(try db.fetchHistory().isEmpty)
+
+        var resumed = false
+        monitor.onMonitoringChanged = { [weak monitor] in resumed = monitor?.privacyGuard.isPaused == false }
+        monitor.pause(for: .fifteenMinutes, now: Date().addingTimeInterval(-899.8))
+        board.clearContents()
+        board.setString("also private", forType: .string)
+        for _ in 0..<40 where !resumed { try await Task.sleep(for: .milliseconds(50)) }
+        try #require(resumed)
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(try db.fetchHistory().isEmpty)
+        board.clearContents()
+        board.setString("public", forType: .string)
+        for _ in 0..<40 {
+            if try !db.fetchHistory().isEmpty { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(try db.fetchHistory().map(\.plainText) == ["public"])
     }
 
     @Test("ContentClassifier recognizes color, link, code, file, image, and plain text")

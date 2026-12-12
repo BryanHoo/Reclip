@@ -6,18 +6,21 @@ import Vision
 
 public final class VisionOCRWorker: OCRServiceProtocol, @unchecked Sendable {
     private let storage: any ClipStorageProtocol
-    private let queue = DispatchQueue(label: "com.clio.enrichment.ocr", qos: .utility)
+    private let queue = DispatchQueue(label: "com.clio.enrichment.ocr", qos: .utility, autoreleaseFrequency: .workItem)
     public var onOCRCompleted: (@Sendable (String, String) -> Void)?
 
     public init(storage: any ClipStorageProtocol) {
         self.storage = storage
     }
 
-    public func enqueueOCR(for item: ClipItem, imageData: Data) {
-        let itemID = item.id
+    public func enqueueOCR(forItemID itemID: String) {
+        // 串行队列仅保留 ID，执行时再读取原图；排队期间已删除的记录直接跳过。
         queue.async { [weak self] in
-            guard let self else { return }
-            guard let recognized = Self.recognizeText(from: imageData),
+            guard let self,
+                  let reps = try? self.storage.fetchRepresentations(forItemID: itemID),
+                  let image = reps.first(where: { ["public.png", "public.tiff", "public.jpeg"].contains($0.uti) }),
+                  let imageData = try? self.storage.loadRepresentationData(image),
+                  let recognized = Self.recognizeText(from: imageData),
                   !recognized.isEmpty else {
                 return
             }
@@ -31,7 +34,8 @@ public final class VisionOCRWorker: OCRServiceProtocol, @unchecked Sendable {
     }
 
     public static func recognizeText(from imageData: Data) -> String? {
-        guard let source = CGImageSourceCreateWithData(imageData as CFData, nil),
+        let options = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithData(imageData as CFData, options),
               let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
             return nil
         }
