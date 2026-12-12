@@ -510,13 +510,18 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
         try dbPool.write { db in
             guard let row = try Row.fetchOne(
                 db,
-                sql: "SELECT preview_meta_json, title FROM clip_items WHERE id = ?",
+                sql: "SELECT preview_meta_json, content_type, plain_text FROM clip_items WHERE id = ?",
                 arguments: [itemID]
             ) else { return }
 
             var meta = PreviewMetadata.fromJSONString(row["preview_meta_json"])
             meta.customTitle = normalized
-            let newTitle: String = normalized ?? (row["title"] as String)
+            // title 同时用于全文检索。清除备注时按当前内容恢复，不能沿用已被备注覆盖的旧值。
+            let type = ContentType(rawValue: row["content_type"])
+            let newTitle = normalized ?? meta.linkTitle ?? ContentClassifier.classify(
+                plainText: row["plain_text"], hasImage: type == .image, imageFormat: meta.imageFormat,
+                fileURLs: (meta.filePaths ?? []).map { URL(fileURLWithPath: $0) }
+            ).title
             try db.execute(
                 sql: "UPDATE clip_items SET title = ?, preview_meta_json = ? WHERE id = ?",
                 arguments: [newTitle, meta.toJSONString(), itemID]
@@ -527,10 +532,9 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
     public func updatePlainText(itemID: String, newText: String) throws {
         let newData = Data(newText.utf8)
         let newSize = Int64(newData.count)
-        let firstLine = newText.components(separatedBy: .newlines)
-            .first(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) ?? newText
-        let trimmedTitle = firstLine.trimmingCharacters(in: .whitespacesAndNewlines)
-        let newTitle = trimmedTitle.count <= 80 ? trimmedTitle : String(trimmedTitle.prefix(80)) + "…"
+        let classification = ContentClassifier.classify(plainText: newText)
+        let contentType = classification.contentType
+        let newExactHash = DeduplicationFingerprint.contentHash(type: contentType, data: newData)
 
         mediaLock.lock()
         defer { mediaLock.unlock() }
@@ -550,30 +554,17 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
             // 未改动时保留原格式；实际编辑后富文本不再有与新内容匹配的格式数据。
             let original = ContentType(rawValue: row["content_type"]) ?? .text
             guard original != .image, original != .file, (row["plain_text"] as String?) != newText else { return }
-            let contentType: ContentType = original == .rtf || original == .html ? .text : original
-            var meta = PreviewMetadata.fromJSONString(row["preview_meta_json"])
-            meta.charCount = newText.count
-            meta.lineCount = newText.components(separatedBy: .newlines).count
+            // 链接、色值和格式信息都由正文派生；仅保留独立于正文的用户备注和来源配色。
+            let previous = PreviewMetadata.fromJSONString(row["preview_meta_json"])
+            var meta = classification.previewMeta
+            meta.customTitle = previous.customTitle
+            meta.sourceAccentHex = previous.sourceAccentHex
 
             let newDedupKey = DeduplicationFingerprint.computeKey(
                 contentType: contentType,
                 plainText: newText,
                 previewMeta: meta,
                 policy: try storedKeyPolicy(db) ?? .default
-            )
-            let newExactHash = DeduplicationFingerprint.computeKey(
-                contentType: contentType,
-                plainText: newText,
-                previewMeta: meta,
-                policy: DeduplicationPolicy(
-                    strategy: .mergeAndBumpToTop,
-                    scope: .allHistory,
-                    mergeAcrossTextFormats: false,
-                    ignoreWhitespaceDifferences: false,
-                    normalizeURLsAndColors: false,
-                    deduplicateImagesByPixels: false,
-                    keepRicherFormatOnMerge: false
-                )
             )
 
             try db.execute(
@@ -582,7 +573,7 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
                 SET content_type = ?, plain_text = ?, title = ?, preview_meta_json = ?, byte_size = ?, content_hash = ?, dedup_key = ?
                 WHERE id = ?
                 """,
-                arguments: [contentType.rawValue, newText, meta.customTitle ?? newTitle, meta.toJSONString(), newSize, newExactHash, newDedupKey, itemID]
+                arguments: [contentType.rawValue, newText, meta.customTitle ?? classification.title, meta.toJSONString(), newSize, newExactHash, newDedupKey, itemID]
             )
 
             // 目标应用可能优先读取旧 RTF、HTML 或 URL，必须在同一事务内替换所有表示。
@@ -604,26 +595,25 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
                                    thumbnail: Data? = nil, favicon: Data? = nil) throws {
         mediaLock.lock()
         defer { mediaLock.unlock() }
-        var meta = previewMeta
-        if let thumbnail {
-            meta.linkThumbnailPath = try? saveThumbnailData(thumbnail, filename: "link-\(itemID).jpg")
-        }
-        if let favicon {
-            meta.linkFaviconPath = try? saveThumbnailData(favicon, filename: "fav-\(itemID).jpg")
-        }
-        let metaJSON = meta.toJSONString()
         try dbPool.write { db in
-            if let title, !title.isEmpty {
-                try db.execute(
-                    sql: "UPDATE clip_items SET title = ?, preview_meta_json = ? WHERE id = ?",
-                    arguments: [title, metaJSON, itemID]
-                )
-            } else {
-                try db.execute(
-                    sql: "UPDATE clip_items SET preview_meta_json = ? WHERE id = ?",
-                    arguments: [metaJSON, itemID]
-                )
+            // 网络请求可能晚于编辑或删除。先核对网址，再向最新记录合并预览字段。
+            guard let row = try Row.fetchOne(db, sql: """
+                SELECT title, preview_meta_json FROM clip_items WHERE id = ? AND content_type = 'link'
+                """, arguments: [itemID]) else { return }
+            var meta = PreviewMetadata.fromJSONString(row["preview_meta_json"])
+            guard meta.linkURL == previewMeta.linkURL else { return }
+            if let title, !title.isEmpty { meta.linkTitle = title }
+            if let thumbnail {
+                meta.linkThumbnailPath = try saveThumbnailData(thumbnail, filename: "link-\(itemID).jpg")
             }
+            if let favicon {
+                meta.linkFaviconPath = try saveThumbnailData(favicon, filename: "fav-\(itemID).jpg")
+            }
+            let displayTitle = meta.customTitle ?? meta.linkTitle ?? (row["title"] as String)
+            try db.execute(
+                sql: "UPDATE clip_items SET title = ?, preview_meta_json = ? WHERE id = ?",
+                arguments: [displayTitle, meta.toJSONString(), itemID]
+            )
         }
     }
 
@@ -896,13 +886,14 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
             for group in groups {
                 guard !group.duplicateItems.isEmpty else { continue }
 
-                guard let primaryRow = try Row.fetchOne(
-                    db,
-                    sql: "SELECT * FROM clip_items WHERE id = ?",
-                    arguments: [group.primaryItem.id]
-                ) else {
-                    continue
+                // 扫描后可能改过内容或切换过去重规则。即使新旧文本归一化后相同，
+                // 也不能按旧快照删除用户刚编辑的记录。检查与删除必须在同一写事务内。
+                func unchangedRow(_ item: ClipItem) throws -> Row? {
+                    try Row.fetchOne(db, sql: """
+                        SELECT * FROM clip_items WHERE id = ? AND dedup_key = ? AND content_hash = ?
+                        """, arguments: [item.id, group.dedupKey, item.contentHash])
                 }
+                guard let primaryRow = try unchangedRow(group.primaryItem) else { continue }
 
                 var primary = Self.clipItem(from: primaryRow)
                 var primaryMeta = primary.previewMeta
@@ -918,13 +909,7 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
                 var existingDuplicateIDs: [String] = []
 
                 for dup in group.duplicateItems {
-                    guard let dupRow = try Row.fetchOne(
-                        db,
-                        sql: "SELECT * FROM clip_items WHERE id = ?",
-                        arguments: [dup.id]
-                    ) else {
-                        continue
-                    }
+                    guard dup.id != primary.id, let dupRow = try unchangedRow(dup) else { continue }
 
                     let dupItem = Self.clipItem(from: dupRow)
                     existingDuplicateIDs.append(dupItem.id)
@@ -1195,6 +1180,15 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
         )
     }
 
+    private static func validateBackupBlobs(in directory: URL, database: DatabaseQueue) throws -> [String] {
+        let hashes = try database.read { db in
+            try String.fetchAll(db, sql: "SELECT DISTINCT blob_hash FROM clip_representations WHERE blob_hash IS NOT NULL")
+        }
+        let store = try BlobStore(baseDirectory: directory)
+        for hash in hashes { try store.validateBlob(hash: hash) }
+        return hashes
+    }
+
     public func exportBackup(to zipURL: URL) throws {
         let fm = FileManager.default
         let stagingDir = fm.temporaryDirectory.appendingPathComponent("ReclipBackup-\(UUID().uuidString)", isDirectory: true)
@@ -1214,6 +1208,10 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
                 try fm.copyItem(at: blobStore.thumbnailsDirectory, to: stagingDir.appendingPathComponent("Thumbnails"))
             }
         }
+
+        // 只校验快照，避免哈希计算阻塞新采集；原始文件不完整时不能替换旧备份。
+        let snapshot = try DatabaseQueue(path: stagingDir.appendingPathComponent("clio.sqlite").path)
+        _ = try Self.validateBackupBlobs(in: stagingDir, database: snapshot)
 
         // 同目录压缩，成功后才替换旧备份。磁盘不足或 ditto 中断时只清理临时文件。
         let pendingZIP = zipURL.deletingLastPathComponent()
@@ -1263,19 +1261,8 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
             ])
         }
 
-        mediaLock.lock()
-        defer { mediaLock.unlock() }
-        // Copy blobs & thumbnails into live directories (non-destructive merge)
-        let srcBlobs = stagingDir.appendingPathComponent("Blobs")
-        if fm.fileExists(atPath: srcBlobs.path) {
-            try Self.mergeDirectory(from: srcBlobs, to: blobStore.blobsDirectory)
-        }
-        let srcThumbs = stagingDir.appendingPathComponent("Thumbnails")
-        if fm.fileExists(atPath: srcThumbs.path) {
-            try Self.mergeDirectory(from: srcThumbs, to: blobStore.thumbnailsDirectory)
-        }
-
         let sourceQueue = try DatabaseQueue(path: srcDBURL.path)
+        let hashes = try Self.validateBackupBlobs(in: stagingDir, database: sourceQueue)
         let (srcItems, srcReps, srcBoards, srcBoardItems) = try sourceQueue.read { sdb in
             let items = try Row.fetchAll(sdb, sql: "SELECT * FROM clip_items")
             let reps = try Row.fetchAll(sdb, sql: "SELECT * FROM clip_representations")
@@ -1283,6 +1270,21 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
             let boardItems = try Row.fetchAll(sdb, sql: "SELECT * FROM pinboard_items")
             return (items, reps, boards, boardItems)
         }
+
+        // 备份内所有引用校验通过后才接触本地数据，只合并快照实际引用的原始文件。
+        mediaLock.lock()
+        defer { mediaLock.unlock() }
+        let source = try BlobStore(baseDirectory: stagingDir)
+        for hash in hashes {
+            let destination = blobStore.blobURL(for: hash)
+            if fm.fileExists(atPath: destination.path) {
+                try blobStore.validateBlob(hash: hash)
+            } else {
+                try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try fm.copyItem(at: source.blobURL(for: hash), to: destination)
+            }
+        }
+        try Self.mergeDirectory(from: source.thumbnailsDirectory, to: blobStore.thumbnailsDirectory)
 
         var importedItems = 0
         var importedPinboards = 0

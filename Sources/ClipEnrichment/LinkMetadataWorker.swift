@@ -58,10 +58,6 @@ public final class LinkMetadataWorker: LinkMetadataServiceProtocol, @unchecked S
             }
 
             let parsed = Self.parseHTMLMetadata(html: html, baseURL: http.url ?? url)
-            var updatedMeta = existingMeta
-            if let title = parsed.title, !title.isEmpty {
-                updatedMeta.linkTitle = title
-            }
 
             // 等网络请求全部结束后再一并落盘，避免未关联的缩略图被回收。
             var thumbnail: Data?
@@ -86,7 +82,7 @@ public final class LinkMetadataWorker: LinkMetadataServiceProtocol, @unchecked S
             try storage.updateLinkMetadata(
                 itemID: itemID,
                 title: parsed.title,
-                previewMeta: updatedMeta,
+                previewMeta: existingMeta,
                 thumbnail: settings.fetchLinkThumbnails ? thumbnail : nil,
                 favicon: settings.fetchLinkFavicons ? favicon : nil
             )

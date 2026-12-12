@@ -82,6 +82,114 @@ struct ClipStorageTests {
         #expect(reps.first?.data == Data("new".utf8))
     }
 
+    @Test("A stale duplicate scan cannot merge edited cards", arguments: [true, false])
+    func staleDuplicateScan(editPrimary: Bool) throws {
+        let (db, dir) = try makeTempDB()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let payload = NewClipPayload(contentHash: "same", contentType: .text, title: "same",
+                                     plainText: "same", representations: [])
+        for _ in 0..<2 {
+            _ = try db.upsertClip(payload, policy: .init(strategy: .disabled))
+        }
+        let group = try #require(db.scanDuplicates(policy: .default).groups.first)
+        let edited = editPrimary ? group.primaryItem : group.duplicateItems[0]
+        try db.updatePlainText(itemID: edited.id, newText: "unique")
+        let report = try db.mergeDuplicateGroups([group])
+        #expect(report.removedItemCount == 0)
+        #expect(try db.fetchItem(id: edited.id)?.plainText == "unique")
+        #expect(try db.fetchHistory().count == 2)
+    }
+
+    @Test("Editing a URL replaces its fingerprint and rejects late previews")
+    func editLink() throws {
+        let (db, dir) = try makeTempDB()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let old = "https://example.org/old"
+        let new = "https://example.org/new"
+        let payload = NewClipPayload(contentHash: "old", contentType: .link, title: "example.org",
+            plainText: old, previewMeta: .init(linkURL: old, sourceAccentHex: "#ABCDEF"), representations: [])
+        let item = try db.upsertClip(payload).item
+        try db.updateCustomTitle(itemID: item.id, customTitle: "Manual")
+        try db.updatePlainText(itemID: item.id, newText: new)
+        try db.updateLinkMetadata(itemID: item.id, title: "Old page", previewMeta: item.previewMeta,
+                                  thumbnail: Data([1]))
+        let updated = try #require(try db.fetchItem(id: item.id))
+        #expect(updated.previewMeta.linkURL == new)
+        #expect(updated.previewMeta.linkThumbnailPath == nil)
+        #expect(updated.title == "Manual")
+        #expect(updated.contentHash == BlobStore.sha256Hex(for: Data("link\0\(new)".utf8)))
+        #expect(try !db.upsertClip(payload).wasDeduplicated)
+        try db.updatePlainText(itemID: item.id, newText: "#abc")
+        let color = try #require(try db.fetchItem(id: item.id))
+        #expect(color.contentType == .color)
+        #expect(color.previewMeta.colorHex == "#AABBCC")
+        #expect(color.previewMeta.sourceAccentHex == "#ABCDEF")
+        #expect(color.previewMeta.linkURL == nil)
+        try db.updatePlainText(itemID: item.id, newText: "ordinary text")
+        try db.updateCustomTitle(itemID: item.id, customTitle: nil)
+        #expect(try db.fetchItem(id: item.id)?.title == "ordinary text")
+        #expect(try db.fetchItem(id: item.id)?.previewMeta.colorHex == nil)
+    }
+
+    @Test("Link previews preserve manual titles; clearing restores the indexed page title")
+    func linkTitle() throws {
+        let (db, dir) = try makeTempDB()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = "https://example.org/"
+        let item = try db.upsertClip(NewClipPayload(contentHash: "link", contentType: .link,
+            title: "example.org", plainText: url, previewMeta: .init(linkURL: url), representations: [])).item
+        try db.updateCustomTitle(itemID: item.id, customTitle: "MyBookmark")
+        try db.updateLinkMetadata(itemID: item.id, title: "Page title", previewMeta: item.previewMeta)
+        let updated = try #require(try db.fetchItem(id: item.id))
+        #expect(updated.previewMeta.customTitle == "MyBookmark")
+        #expect(updated.title == "MyBookmark")
+        #expect(updated.previewMeta.linkTitle == "Page title")
+        try db.updateCustomTitle(itemID: item.id, customTitle: "AnotherName")
+        try db.updateCustomTitle(itemID: item.id, customTitle: "  ")
+        #expect(try db.searchClips(query: "AnotherName").isEmpty)
+        #expect(try db.searchClips(query: "Page title").first?.id == item.id)
+    }
+
+    @Test("Backup rejects missing and corrupted blobs before replacing or importing data", arguments: [true, false])
+    func damagedBackup(missing: Bool) throws {
+        let (db, dir) = try makeTempDB()
+        let fm = FileManager.default
+        defer { try? fm.removeItem(at: dir) }
+        let bytes = Data(repeating: 1, count: 70 * 1024)
+        let hash = BlobStore.sha256Hex(for: bytes)
+        let item = try db.upsertClip(NewClipPayload(contentHash: "photo", contentType: .image, title: "Photo",
+            representations: [.init(uti: "public.png", data: bytes)])).item
+        let zip = dir.appendingPathComponent("backup.zip")
+        try db.exportBackup(to: zip)
+        let original = try Data(contentsOf: zip)
+        let staging = dir.appendingPathComponent("staging")
+        let damaged = dir.appendingPathComponent("damaged.zip")
+        func ditto(_ args: [String]) throws {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+            process.arguments = args
+            try process.run()
+            process.waitUntilExit()
+            try #require(process.terminationStatus == 0)
+        }
+        try ditto(["-x", "-k", zip.path, staging.path])
+        let staged = try BlobStore(baseDirectory: staging)
+        for file in [staged.blobURL(for: hash), db.blobStore.blobURL(for: hash)] {
+            if missing {
+                try fm.removeItem(at: file)
+            } else {
+                try Data(repeating: 2, count: bytes.count).write(to: file)
+            }
+        }
+        try ditto(["-c", "-k", staging.path, damaged.path])
+        let target = try DatabaseManager(baseDirectory: dir.appendingPathComponent("target"))
+        #expect(throws: (any Error).self) { _ = try target.importBackup(from: damaged) }
+        #expect(try target.fetchItem(id: item.id) == nil)
+        #expect(!fm.fileExists(atPath: target.blobStore.blobURL(for: hash).path))
+        #expect(throws: (any Error).self) { try db.exportBackup(to: zip) }
+        #expect(try Data(contentsOf: zip) == original)
+    }
+
     @Test("Paste preparation rejects missing image payloads before touching the pasteboard")
     func missingPastePayload() throws {
         let (db, dir) = try makeTempDB()

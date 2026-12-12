@@ -184,6 +184,15 @@ public struct DeduplicationStats: Sendable, Equatable {
 }
 
 public enum DeduplicationFingerprint {
+    // 精确哈希只取类型和原始字节，不受用户设置的 URL、色值或空白归一化影响。
+    package static func contentHash(type: ContentType, data: Data) -> String {
+        var hasher = SHA256()
+        hasher.update(data: Data(type.rawValue.utf8))
+        hasher.update(data: Data([0]))
+        hasher.update(data: data)
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
     public static func formatRichnessScore(for contentType: ContentType) -> Int {
         switch contentType {
         case .rtf, .html: return 3

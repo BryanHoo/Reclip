@@ -45,6 +45,19 @@ public final class BlobStore: Sendable {
         return try Data(contentsOf: url)
     }
 
+    func validateBlob(hash: String) throws {
+        let url = blobURL(for: hash)
+        // 哈希来自备份数据库。只允许本目录内的内容寻址文件，不能沿符号链接读取其他文件。
+        let root = baseDirectory.resolvingSymlinksInPath()
+        guard hash.utf8.count == 64, hash.allSatisfy(\.isHexDigit),
+              url.resolvingSymlinksInPath().path == root.appendingPathComponent("Blobs/\(hash.prefix(2))/\(hash).bin").path,
+              let bytes = try readBlob(hash: hash), Self.sha256Hex(for: bytes) == hash else {
+            throw NSError(domain: "ClioBackup", code: 3, userInfo: [
+                NSLocalizedDescriptionKey: "剪贴板原始文件缺失或校验失败，无法完成备份操作。"
+            ])
+        }
+    }
+
     public func thumbnailURL(for relativePath: String) -> URL {
         thumbnailsDirectory.appendingPathComponent(relativePath, isDirectory: false)
     }

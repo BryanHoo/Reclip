@@ -1,7 +1,6 @@
 import AppKit
 import ClipCore
 import ClipStorage
-import CryptoKit
 import Foundation
 import os
 
@@ -322,29 +321,16 @@ public final class PasteboardMonitor: @unchecked Sendable {
         imageData: Data?,
         representations: [ClipRepresentationInput]
     ) -> String {
-        var hasher = SHA256()
-        hasher.update(data: Data(contentType.rawValue.utf8))
-        hasher.update(data: Data([0]))
-
+        let data: Data?
         switch contentType {
         case .file:
             let canonical = fileURLs.map(\.path).sorted().joined(separator: "\n")
-            hasher.update(data: Data(canonical.utf8))
+            data = Data(canonical.utf8)
         case .image:
-            if let imageData {
-                hasher.update(data: imageData)
-            } else if let first = representations.first {
-                hasher.update(data: first.data)
-            }
+            data = imageData
         default:
-            if let plainText {
-                hasher.update(data: Data(plainText.utf8))
-            } else if let first = representations.first {
-                hasher.update(data: first.data)
-            }
+            data = plainText.map { Data($0.utf8) }
         }
-
-        let digest = hasher.finalize()
-        return digest.map { String(format: "%02x", $0) }.joined()
+        return DeduplicationFingerprint.contentHash(type: contentType, data: data ?? representations.first?.data ?? Data())
     }
 }
