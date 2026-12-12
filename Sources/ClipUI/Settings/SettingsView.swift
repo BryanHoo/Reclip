@@ -736,6 +736,7 @@ struct SettingsView: View {
                         }
                         .padding(.horizontal, 8)
                         .padding(.vertical, 6)
+                        .contentShape(Rectangle())
                         .background {
                             if isSelected {
                                 Capsule()
