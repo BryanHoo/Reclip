@@ -172,6 +172,15 @@ enum SchemaMigrations {
             try db.execute(sql: "CREATE INDEX idx_clip_items_source_time ON clip_items(source_app_name, last_copied_at DESC)")
         }
 
+        migrator.registerMigration("v5_consistent_fallback_keys") { db in
+            // 旧采集路径对无文本或无像素指纹的内容使用原始字节，重建则使用内容哈希。
+            // 仅标记可能走过该回退路径的记录，由启动时的增量刷新统一补齐。
+            try db.execute(sql: """
+                UPDATE clip_items SET dedup_key = NULL
+                WHERE content_type = 'image' OR (plain_text IS NULL AND content_type != 'file')
+                """)
+        }
+
         return migrator
     }
 }

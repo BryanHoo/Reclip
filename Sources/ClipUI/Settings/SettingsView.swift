@@ -378,16 +378,33 @@ final class SettingsViewModel: ObservableObject {
 
     func scanHistoricalDuplicates() {
         let policy = currentDeduplicationPolicy
-        scanTask?.cancel()
+        // 设置变更和手动扫描共用一次指纹刷新。先等上一轮结束，防止旧规则晚于新规则提交。
+        let previous = scanTask
+        previous?.cancel()
         isScanningDuplicates = true
         scanTask = Task { [storage] in
-            let (report, stats) = await Task.detached {
-                (try? storage.scanDuplicates(policy: policy), try? storage.deduplicationStats())
-            }.value
+            await previous?.value
             guard !Task.isCancelled else { return }
+            let worker = Task.detached(priority: .utility) {
+                let report = try storage.scanDuplicates(policy: policy)
+                try Task.checkCancellation()
+                return (report, try storage.deduplicationStats())
+            }
+            let result = await withTaskCancellationHandler {
+                await worker.result
+            } onCancel: {
+                worker.cancel()
+            }
+            guard !Task.isCancelled else { return }
+            scanTask = nil
             isScanningDuplicates = false
-            duplicateScanReport = report
-            dedupStats = stats
+            do {
+                (duplicateScanReport, dedupStats) = try result.get()
+            } catch {
+                duplicateScanReport = nil
+                dedupStats = nil
+                dedupStatusMessage = "扫描失败：\(error.localizedDescription)"
+            }
         }
     }
 

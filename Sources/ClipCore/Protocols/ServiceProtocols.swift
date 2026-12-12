@@ -49,7 +49,7 @@ public protocol ClipStorageProtocol: Sendable {
     func upsertClip(_ payload: NewClipPayload, policy: DeduplicationPolicy) throws -> UpsertResult
     func fetchHistory(limit: Int, offset: Int, contentType: ContentType?) throws -> [ClipItem]
     func fetchItem(id: String) throws -> ClipItem?
-    func searchClips(query: String, contentType: ContentType?, pinboardID: String?, sourceApp: String?, limit: Int, offset: Int) throws -> [ClipItem]
+    func searchClips(query: String, contentType: ContentType?, pinboardID: String?, sourceApp: String?, limit: Int, offset: Int, fromEnd: Bool) throws -> [ClipItem]
     func sourceAppNames() throws -> [String]
     func fetchRepresentations(forItemID itemID: String) throws -> [ClipRepresentation]
     func loadRepresentationData(_ representation: ClipRepresentation) throws -> Data?
@@ -65,7 +65,7 @@ public protocol ClipStorageProtocol: Sendable {
 
     // Pinboards
     func fetchPinboards() throws -> [Pinboard]
-    func createPinboard(name: String, colorHex: String) throws -> Pinboard
+    func createPinboard(name: String, colorHex: String, itemID: String?) throws -> Pinboard
     func updatePinboard(id: String, name: String, colorHex: String) throws
     func reorderPinboards(orderedIDs: [String]) throws
     func deletePinboard(id: String) throws
@@ -88,6 +88,17 @@ public protocol ClipStorageProtocol: Sendable {
     func storageStats() throws -> StorageStats
     func exportBackup(to zipURL: URL) throws
     func importBackup(from zipURL: URL) throws -> BackupImportReport
+}
+
+public extension ClipStorageProtocol {
+    func searchClips(query: String, contentType: ContentType?, pinboardID: String?, sourceApp: String?, limit: Int, offset: Int) throws -> [ClipItem] {
+        try searchClips(query: query, contentType: contentType, pinboardID: pinboardID, sourceApp: sourceApp,
+                        limit: limit, offset: offset, fromEnd: false)
+    }
+
+    func createPinboard(name: String, colorHex: String) throws -> Pinboard {
+        try createPinboard(name: name, colorHex: colorHex, itemID: nil)
+    }
 }
 
 /// Phase 2: Local Vision OCR service protocol

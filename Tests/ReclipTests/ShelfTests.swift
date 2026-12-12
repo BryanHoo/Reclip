@@ -29,6 +29,11 @@ func shelfPages() async throws {
     let page = try db.searchClips(query: "entry", contentType: .text, pinboardID: board.id,
                                   sourceApp: "Notes", limit: 2, offset: 1)
     #expect(page.map(\.title) == ["entry 1", "entry 0"])
+    let reverse = try db.searchClips(query: "entry", contentType: .text, pinboardID: board.id,
+                                     sourceApp: "Notes", limit: 2, fromEnd: true)
+    #expect(reverse.map(\.title) == ["entry 0", "entry 1"])
+    #expect(try db.searchClips(query: "", pinboardID: board.id, limit: 2, fromEnd: true)
+        .map(\.title) == ["entry 4", "entry 3"])
     let shelf = ShelfWindowController(storage: db, pasteExecutor: PasteExecutor(storage: db, monitor: nil))
     let root = try #require(shelf.panel.contentView)
     let list = try #require(descendants(NSCollectionView.self, in: root).first)
@@ -42,6 +47,21 @@ func shelfPages() async throws {
     }
     shelf.prepareForOpen()
     try await waitForCount(40)
+    #expect(shelf.dispatch(.jumpToEnd))
+    for _ in 0..<100 where list.selectionIndexPaths.first?.item != 39 {
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    try #require(list.selectionIndexPaths.first?.item == 39)
+    let lastCard = shelf.collectionView(list, itemForRepresentedObjectAt: IndexPath(item: 39, section: 0))
+    #expect(descendants(NSTextField.self, in: lastCard.view).contains { $0.stringValue == "entry 0" })
+    list.scrollToItems(at: [IndexPath(item: 0, section: 0)], scrollPosition: .left)
+    try await waitForCount(80)
+    #expect(list.selectionIndexPaths.first?.item == 79)
+    #expect(shelf.dispatch(.jumpToStart))
+    try await waitForCount(40)
+    #expect(list.selectionIndexPaths.first?.item == 0)
+    let firstCard = shelf.collectionView(list, itemForRepresentedObjectAt: IndexPath(item: 0, section: 0))
+    #expect(descendants(NSTextField.self, in: firstCard.view).contains { $0.stringValue == "entry 204" })
     for count in [80, 120, 160, 200, 205] {
         let last = IndexPath(item: list.numberOfItems(inSection: 0) - 1, section: 0)
         list.scrollToItems(at: [last], scrollPosition: .right)
@@ -62,6 +82,33 @@ func shelfPages() async throws {
     try await waitForCount(80)
     let card = shelf.collectionView(list, itemForRepresentedObjectAt: IndexPath(item: 0, section: 0))
     #expect(descendants(NSTextField.self, in: card.view).contains { $0.stringValue == "latest" })
+}
+
+@MainActor
+@Test("Rapid policy changes leave the final duplicate scan and fingerprint rules active")
+func latestDedupScan() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let defaults = try #require(UserDefaults(suiteName: dir.lastPathComponent))
+    defer {
+        defaults.removePersistentDomain(forName: dir.lastPathComponent)
+        try? FileManager.default.removeItem(at: dir)
+    }
+    let db = try DatabaseManager(baseDirectory: dir)
+    for text in ["original", " original ", "unique"] {
+        _ = try db.upsertClip(NewClipPayload(contentHash: text, contentType: .text, title: text,
+            plainText: text, representations: []), policy: .init(strategy: .disabled))
+    }
+    let model = SettingsViewModel(settingsStore: SettingsStore(defaults: defaults), storage: db, onDataChanged: {})
+    for ignore in [false, true, false, true] {
+        model.ignoreWhitespaceDifferences = ignore
+        model.saveDeduplicationSettings()
+    }
+    for _ in 0..<100 where model.isScanningDuplicates { try await Task.sleep(for: .milliseconds(20)) }
+    let report = try #require(model.duplicateScanReport)
+    #expect(report.scannedItemCount == 3)
+    #expect(report.totalDuplicateItemCount == 1)
+    #expect(try db.scanDuplicates(policy: .default).totalDuplicateItemCount == 1)
+    #expect(try db.scanDuplicates(policy: .init(ignoreWhitespaceDifferences: false)).groups.isEmpty)
 }
 
 @MainActor

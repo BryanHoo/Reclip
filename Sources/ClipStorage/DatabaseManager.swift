@@ -2,6 +2,15 @@ import ClipCore
 import Foundation
 import GRDB
 
+private extension DeduplicationPolicy {
+    var keyPolicy: Self {
+        Self(mergeAcrossTextFormats: mergeAcrossTextFormats,
+             ignoreWhitespaceDifferences: ignoreWhitespaceDifferences,
+             normalizeURLsAndColors: normalizeURLsAndColors,
+             deduplicateImagesByPixels: deduplicateImagesByPixels)
+    }
+}
+
 public final class DatabaseManager: ClipStorageProtocol, Sendable {
     public let baseDirectory: URL
     public let databaseURL: URL
@@ -66,7 +75,6 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
                 filePaths: meta.filePaths,
                 imagePixelHash: meta.imagePixelHash,
                 fallbackHash: payload.contentHash,
-                fallbackData: payload.imageDataForThumbnail ?? payload.representations.first?.data,
                 policy: policy
             )
         }
@@ -76,6 +84,10 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
         var generatedThumbnailPath: String?
 
         func mergeDuplicate(in db: Database, beforePreparation: Bool) throws -> UpsertResult? {
+            // 设置切换时可能还有旧规则的采集在排队。混合指纹不能当作同一规则的完整缓存。
+            if let stored = try storedKeyPolicy(db), stored != policy.keyPolicy || payload.dedupKey != nil {
+                try db.execute(sql: "DELETE FROM dedup_state")
+            }
             if policy.isEnabled,
                let existingRow = try findMatchingDuplicateRow(
                    in: db,
@@ -351,7 +363,8 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
         pinboardID: String? = nil,
         sourceApp: String? = nil,
         limit: Int = 100,
-        offset: Int = 0
+        offset: Int = 0,
+        fromEnd: Bool = false
     ) throws -> [ClipItem] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return try dbPool.read { db in
@@ -385,9 +398,13 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
             }
             if !filters.isEmpty { sql += " WHERE " + filters.joined(separator: " AND ") }
             // 看板按归档顺序浏览，搜索按复制时间排序。同一时间的条目也要有稳定的分页边界。
-            sql += pinboardID != nil && trimmed.isEmpty
-                ? " ORDER BY pi.sort_order, pi.pinned_at DESC, pi.item_id"
-                : " ORDER BY ci.last_copied_at DESC, ci.rowid"
+            if pinboardID != nil && trimmed.isEmpty {
+                sql += fromEnd ? " ORDER BY pi.sort_order DESC, pi.pinned_at, pi.item_id DESC"
+                               : " ORDER BY pi.sort_order, pi.pinned_at DESC, pi.item_id"
+            } else {
+                sql += fromEnd ? " ORDER BY ci.last_copied_at, ci.rowid DESC"
+                               : " ORDER BY ci.last_copied_at DESC, ci.rowid"
+            }
             sql += " LIMIT ? OFFSET ?"
             arguments.append(contentsOf: [limit, offset])
             return try Row.fetchAll(db, sql: sql, arguments: StatementArguments(arguments)).map(Self.clipItem(from:))
@@ -634,7 +651,7 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
         }
     }
 
-    public func createPinboard(name: String, colorHex: String = "#007AFF") throws -> Pinboard {
+    public func createPinboard(name: String, colorHex: String = "#007AFF", itemID: String? = nil) throws -> Pinboard {
         try dbPool.write { db in
             let maxOrder = try Int.fetchOne(db, sql: "SELECT COALESCE(MAX(sort_order), -1) FROM pinboards") ?? -1
             let board = Pinboard(
@@ -648,6 +665,12 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
                 sql: "INSERT INTO pinboards (id, name, color_hex, sort_order, created_at) VALUES (?, ?, ?, ?, ?)",
                 arguments: [board.id, board.name, board.colorHex, board.sortOrder, board.createdAt]
             )
+            // 从卡片菜单创建时，首条归档失败应同时撤销新看板。
+            if let itemID {
+                try db.execute(sql: """
+                    INSERT INTO pinboard_items (pinboard_id, item_id, sort_order, pinned_at) VALUES (?, ?, 0, ?)
+                    """, arguments: [board.id, itemID, board.createdAt])
+            }
             return board
         }
     }
@@ -764,12 +787,7 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
     // 只比较参与指纹计算的选项。规则标记和对应的全部键必须在同一事务中提交；
     // 将来指纹算法变更时，迁移中清空 dedup_state 即可触发一次全量重算。
     private func updateKeyPolicy(_ policy: DeduplicationPolicy, db: Database) throws -> Bool {
-        let keyPolicy = DeduplicationPolicy(
-            mergeAcrossTextFormats: policy.mergeAcrossTextFormats,
-            ignoreWhitespaceDifferences: policy.ignoreWhitespaceDifferences,
-            normalizeURLsAndColors: policy.normalizeURLsAndColors,
-            deduplicateImagesByPixels: policy.deduplicateImagesByPixels
-        )
+        let keyPolicy = policy.keyPolicy
         guard try storedKeyPolicy(db) != keyPolicy else { return false }
         try db.execute(
             sql: "INSERT OR REPLACE INTO dedup_state (id, policy) VALUES (1, ?)",
@@ -778,11 +796,10 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
         return true
     }
 
-    private func refreshKey(for row: Row, db: Database, policy: DeduplicationPolicy) throws -> (ClipItem, String) {
-        var item = Self.clipItem(from: row)
+    private func refreshKey(for row: Row, db: Database, policy: DeduplicationPolicy) throws {
+        let item = Self.clipItem(from: row)
         let (key, updatedMetaJSON) = computeDedupKeyAndUpdatedMeta(for: item, db: db, policy: policy)
         if let updatedMetaJSON {
-            item.previewMetaJSON = updatedMetaJSON
             try db.execute(
                 sql: "UPDATE clip_items SET dedup_key = ?, preview_meta_json = ? WHERE id = ?",
                 arguments: [key, updatedMetaJSON, item.id]
@@ -793,37 +810,45 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
                 arguments: [key, item.id]
             )
         }
-        return (item, key)
     }
 
     private func refreshKeys(db: Database, policy: DeduplicationPolicy, all: Bool) throws {
         let sql = all ? "SELECT * FROM clip_items" : "SELECT * FROM clip_items WHERE dedup_key IS NULL OR dedup_key = ''"
         for row in try Row.fetchAll(db, sql: sql) {
-            _ = try refreshKey(for: row, db: db, policy: policy)
+            try Task.checkCancellation()
+            try refreshKey(for: row, db: db, policy: policy)
         }
     }
 
     public func rebuildDedupKeys(policy: DeduplicationPolicy) throws {
         try dbPool.write { db in
+            try Task.checkCancellation()
             let changed = try updateKeyPolicy(policy, db: db)
             try refreshKeys(db: db, policy: policy, all: changed)
         }
     }
 
     public func scanDuplicates(policy: DeduplicationPolicy) throws -> DuplicateScanReport {
-        try dbPool.write { db in
-            _ = try updateKeyPolicy(policy, db: db)
-            let rows = try Row.fetchAll(
-                db,
-                sql: "SELECT * FROM clip_items ORDER BY last_copied_at DESC, created_at DESC"
-            )
+        try rebuildDedupKeys(policy: policy)
+        try Task.checkCancellation()
+        return try dbPool.read { db in
+            // 在同一读快照里统计总数、筛选重复指纹。普通单例无需加载正文或解码元数据。
+            let count = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM clip_items") ?? 0
+            let rows = try Row.fetchAll(db, sql: """
+                SELECT * FROM clip_items WHERE dedup_key IN (
+                    SELECT dedup_key FROM clip_items GROUP BY dedup_key HAVING COUNT(*) > 1
+                ) ORDER BY last_copied_at DESC, created_at DESC
+                """)
+            guard !rows.isEmpty else { return DuplicateScanReport(groups: [], scannedItemCount: count) }
             let pinnedIDs = Set(try String.fetchAll(db, sql: "SELECT DISTINCT item_id FROM pinboard_items"))
 
             var buckets: [String: [ClipItem]] = [:]
             var keyOrder: [String] = []
 
             for row in rows {
-                let (item, key) = try refreshKey(for: row, db: db, policy: policy)
+                try Task.checkCancellation()
+                let item = Self.clipItem(from: row)
+                let key: String = row["dedup_key"]
 
                 if buckets[key] == nil {
                     keyOrder.append(key)
@@ -869,7 +894,7 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
                 return lhs.primaryItem.lastCopiedAt > rhs.primaryItem.lastCopiedAt
             }
 
-            return DuplicateScanReport(groups: groups, scannedItemCount: rows.count)
+            return DuplicateScanReport(groups: groups, scannedItemCount: count)
         }
     }
 
@@ -1381,15 +1406,16 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
                 db,
                 sql: "SELECT DISTINCT thumbnail_path FROM clip_items WHERE thumbnail_path IS NOT NULL"
             ))
-            // Also keep link thumbnails/favicons referenced inside preview_meta_json
-            let metas = try String.fetchAll(
-                db,
-                sql: "SELECT preview_meta_json FROM clip_items WHERE preview_meta_json IS NOT NULL"
-            )
-            for json in metas {
-                let meta = PreviewMetadata.fromJSONString(json)
-                if let lp = meta.linkThumbnailPath { thumbs.insert(lp) }
-                if let fp = meta.linkFaviconPath { thumbs.insert(fp) }
+            // 合并后的卡片也可能引用链接图片，不能只按当前内容类型过滤。
+            let links = try Row.fetchAll(db, sql: """
+                SELECT json_extract(preview_meta_json, '$.linkThumbnailPath') AS thumb,
+                       json_extract(preview_meta_json, '$.linkFaviconPath') AS icon
+                FROM clip_items WHERE CASE WHEN json_valid(preview_meta_json)
+                    THEN thumb IS NOT NULL OR icon IS NOT NULL END
+                """)
+            for row in links {
+                if let path: String = row["thumb"] { thumbs.insert(path) }
+                if let path: String = row["icon"] { thumbs.insert(path) }
             }
             return (Set(blobs), thumbs)
         }

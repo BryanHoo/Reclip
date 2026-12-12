@@ -77,11 +77,14 @@ public final class ShelfWindowController: NSObject {
     private var searchQuery: String = ""
 
     private static let pageSize = 40
+    private enum Edge { case start, end }
+    private var loadingFromEnd = false
     private var hasMore = false
     private var loadedScope: (String, ContentType?, String?, String?) = ("", nil, nil, nil)
     private var items: [ClipItem] = []
     private var boardIDsByItemID: [String: Set<String>] = [:]
     private var reloadTask: Task<Void, Never>?
+    private var historyTask: Task<Void, Never>?
     private var pendingPaste: (index: Int?, mode: PasteMode, simulate: Bool)?
     private var selectedIndex: Int = 0
     private var isCommandHeld: Bool = false
@@ -275,34 +278,40 @@ public final class ShelfWindowController: NSObject {
 
         pinboardTabBar.onCreatePinboard = { [weak self] name, hex in
             guard let self else { return }
-            if let created = try? self.storage.createPinboard(name: name, colorHex: hex) {
-                self.selectedPinboardID = created.id
-                self.selectedIndex = 0
-                self.reloadItems()
-                ToastHUD.shared.show(message: "已创建看板「\(created.name)」", duration: 1.4)
+            let previous = self.selectedPinboardID
+            self.changeHistory { storage in
+                try storage.createPinboard(name: name, colorHex: hex)
+            } onSuccess: { created in
+                if self.panel.isVisible && self.selectedPinboardID == previous {
+                    self.selectedPinboardID = created.id
+                    self.selectedIndex = 0
+                }
+                return "已创建看板「\(created.name)」"
             }
         }
 
         pinboardTabBar.onUpdatePinboard = { [weak self] board, name, hex in
-            guard let self else { return }
-            try? self.storage.updatePinboard(id: board.id, name: name, colorHex: hex)
-            self.reloadItems()
+            self?.changeHistory { storage in
+                try storage.updatePinboard(id: board.id, name: name, colorHex: hex)
+                return nil
+            }
         }
 
         pinboardTabBar.onReorderPinboards = { [weak self] orderedIDs in
-            guard let self else { return }
-            try? self.storage.reorderPinboards(orderedIDs: orderedIDs)
-            self.reloadItems()
+            self?.changeHistory { storage in
+                try storage.reorderPinboards(orderedIDs: orderedIDs)
+                return nil
+            }
         }
 
         pinboardTabBar.onDeletePinboard = { [weak self] board in
             guard let self else { return }
-            try? self.storage.deletePinboard(id: board.id)
-            if self.selectedPinboardID == board.id {
-                self.selectedPinboardID = nil
+            self.changeHistory { storage in
+                try storage.deletePinboard(id: board.id)
+            } onSuccess: {
+                if self.selectedPinboardID == board.id { self.selectedPinboardID = nil }
+                return "已删除看板「\(board.name)」"
             }
-            self.reloadItems()
-            ToastHUD.shared.show(message: "已删除看板「\(board.name)」", duration: 1.4)
         }
 
         pinboardTabBar.onDropItemToPinboard = { [weak self] itemID, targetBoardID, isCopyModifier in
@@ -338,7 +347,7 @@ public final class ShelfWindowController: NSObject {
 
     private func updateVisibleShortcutHints() {
         for case let card as ClipCardViewItem in collectionView.visibleItems() {
-            card.setShortcutHintVisible(isCommandHeld)
+            card.setShortcutHintVisible(isCommandHeld && !loadingFromEnd)
         }
     }
 
@@ -663,7 +672,7 @@ public final class ShelfWindowController: NSObject {
         loadItems(debounce: debounce)
     }
 
-    private func loadItems(debounce: Bool = false, append: Bool = false, jumpToEnd: Bool = false) {
+    private func loadItems(debounce: Bool = false, append: Bool = false, jump: Edge? = nil) {
         cancelReload()
         guard !hasSearchMarkedText else { return }
         let query = searchQuery
@@ -671,9 +680,10 @@ public final class ShelfWindowController: NSObject {
         let board = selectedPinboardID
         let source = selectedSourceApp
         let scope = (query, type, board, source)
-        let reset = collectionView.isHidden || loadedScope != scope
+        let reset = collectionView.isHidden || loadedScope != scope || jump != nil
+        let backwards = jump == .end || (!reset && loadingFromEnd)
         let offset = append ? items.count : 0
-        let boundary = append ? items.last?.id : nil
+        let boundary = append ? (backwards ? items.first : items.last)?.id : nil
         let limit = append || reset ? Self.pageSize : max(Self.pageSize, items.count)
         let currentBoards = pinboards
         reloadTask = Task { [weak self, storage] in
@@ -687,17 +697,19 @@ public final class ShelfWindowController: NSObject {
                 // 翻页重读上一页末条。页间若有新增、删除或置顶，不能直接拼接偏移后的结果。
                 let overlap = boundary == nil ? 0 : 1
                 var clips = try storage.searchClips(query: query, contentType: type, pinboardID: board,
-                                                    sourceApp: source, limit: jumpToEnd ? -1 : limit + 1 + overlap,
-                                                    offset: offset - overlap)
+                                                    sourceApp: source, limit: limit + 1 + overlap,
+                                                    offset: offset - overlap, fromEnd: backwards)
                 let shifted = boundary != nil && clips.first?.id != boundary
                 if shifted {
                     clips = try storage.searchClips(query: query, contentType: type, pinboardID: board,
-                                                    sourceApp: source, limit: offset + limit + 1, offset: 0)
+                                                    sourceApp: source, limit: offset + limit + 1, offset: 0,
+                                                    fromEnd: backwards)
                 } else if overlap > 0 {
                     clips.removeFirst()
                 }
-                let more = !jumpToEnd && clips.count > (shifted ? offset + limit : limit)
+                let more = clips.count > (shifted ? offset + limit : limit)
                 if more { clips.removeLast() }
+                if backwards { clips.reverse() }
                 let memberships = boards.isEmpty ? [:] : try storage.pinboardIDs(forItemIDs: clips.map(\.id))
                 return (boards, clips, memberships, more, shifted)
             }.result
@@ -725,10 +737,27 @@ public final class ShelfWindowController: NSObject {
             let opening = self.collectionView.isHidden
             self.loadedScope = scope
             self.hasMore = more
+            self.loadingFromEnd = backwards && more
             if append && !shifted {
-                self.items.append(contentsOf: clips)
                 self.boardIDsByItemID.merge(memberships) { _, new in new }
-                self.resizeList(from: offset)
+                if backwards {
+                    // 从末页向左补齐时下标整体右移。保持原卡片在屏幕上的位置和选中状态。
+                    let selected = self.selectedIndex + clips.count
+                    let viewport = self.scrollView.contentView
+                    let origin = viewport.bounds.origin
+                    self.items.insert(contentsOf: clips, at: 0)
+                    self.collectionView.reloadData()
+                    self.collectionView.layoutSubtreeIfNeeded()
+                    if let layout = self.collectionView.collectionViewLayout as? NSCollectionViewFlowLayout {
+                        let shift = CGFloat(clips.count) * (layout.itemSize.width + layout.minimumLineSpacing)
+                        viewport.scroll(to: NSPoint(x: origin.x + shift, y: origin.y))
+                        self.scrollView.reflectScrolledClipView(viewport)
+                    }
+                    self.selectItem(at: selected, scrollToVisible: false, animated: false)
+                } else {
+                    self.items.append(contentsOf: clips)
+                    self.resizeList(from: offset)
+                }
             } else {
                 let previous = self.items
                 self.items = clips
@@ -747,17 +776,25 @@ public final class ShelfWindowController: NSObject {
             }
             self.emptyLabel.isHidden = !self.items.isEmpty
             self.collectionView.isHidden = false
-            self.reloadTask = nil
-            if jumpToEnd && !self.items.isEmpty {
+            if jump == .end && !self.items.isEmpty {
                 self.selectItem(at: self.items.count - 1, scrollToVisible: true, animated: false, scrollPosition: .right)
-            } else if !append && !clips.isEmpty {
+            } else if jump == .start {
+                self.selectItem(at: 0, scrollToVisible: true, animated: false, scrollPosition: .left)
+            } else if (!append || shifted) && !clips.isEmpty {
                 self.selectItem(at: min(self.selectedIndex, clips.count - 1), scrollToVisible: reset && !opening, animated: false)
                 if opening {
                     self.scrollView.contentView.scroll(to: .zero)
                     self.scrollView.reflectScrolledClipView(self.scrollView.contentView)
                 }
             }
+            self.reloadTask = nil
             if let paste = self.pendingPaste {
+                // 数字始终对应完整结果的前九张，不能误贴末页的同下标卡片。
+                if paste.index != nil && self.loadingFromEnd {
+                    self.loadItems(jump: .start)
+                    self.pendingPaste = paste
+                    return
+                }
                 self.pendingPaste = nil
                 self.performCardAction(at: paste.index ?? self.selectedIndex, mode: paste.mode, simulatePaste: paste.simulate)
             }
@@ -777,7 +814,7 @@ public final class ShelfWindowController: NSObject {
     }
 
     private func loadMoreIfNeeded(at index: Int) {
-        guard hasMore, reloadTask == nil, index >= items.count - 6 else { return }
+        guard hasMore, reloadTask == nil, loadingFromEnd ? index < 6 : index >= items.count - 6 else { return }
         loadItems(append: true)
     }
 
@@ -827,7 +864,7 @@ public final class ShelfWindowController: NSObject {
         return dispatch(action)
     }
 
-    private func dispatch(_ action: ShelfKeyAction) -> Bool {
+    func dispatch(_ action: ShelfKeyAction) -> Bool {
         switch action {
         case .closeQuickLook:
             quickLookController.closeIfVisible()
@@ -861,14 +898,16 @@ public final class ShelfWindowController: NSObject {
             return true
 
         case .jumpToStart:
-            if !items.isEmpty {
+            if loadingFromEnd || reloadTask != nil {
+                loadItems(jump: .start)
+            } else if !items.isEmpty {
                 selectItem(at: 0, scrollToVisible: true, animated: true, scrollPosition: .left)
             }
             return true
 
         case .jumpToEnd:
-            if hasMore || reloadTask != nil {
-                loadItems(jumpToEnd: true)
+            if (hasMore && !loadingFromEnd) || reloadTask != nil {
+                loadItems(jump: .end)
             } else if !items.isEmpty {
                 selectItem(at: items.count - 1, scrollToVisible: true, animated: true, scrollPosition: .right)
             }
@@ -883,6 +922,7 @@ public final class ShelfWindowController: NSObject {
             return true
 
         case .pasteAtIndex(let index, let mode):
+            if loadingFromEnd { loadItems(jump: .start) }
             if reloadTask != nil {
                 pendingPaste = (index, mode, true)
                 return true
@@ -942,7 +982,7 @@ public final class ShelfWindowController: NSObject {
         guard !items.isEmpty else { return }
         let next = max(0, min(items.count - 1, selectedIndex + delta))
         selectItem(at: next, scrollToVisible: true, animated: true)
-        if delta > 0 { loadMoreIfNeeded(at: next) }
+        loadMoreIfNeeded(at: next)
     }
 
     private func selectItem(
@@ -1046,9 +1086,18 @@ public final class ShelfWindowController: NSObject {
     }
 
     private func changeHistory(_ operation: @escaping @Sendable (any ClipStorageProtocol) throws -> String?) {
-        Task { [storage] in
+        changeHistory(operation, onSuccess: { $0 })
+    }
+
+    private func changeHistory<T: Sendable>(_ operation: @escaping @Sendable (any ClipStorageProtocol) throws -> T,
+                                             onSuccess: @escaping (T) -> String?) {
+        // 拖动排序和归档可能连续发生，后台写入也要按用户操作顺序提交。
+        let previous = historyTask
+        historyTask = Task { [storage] in
+            await previous?.value
             do {
-                let message = try await Task.detached { try operation(storage) }.value
+                let result = try await Task.detached { try operation(storage) }.value
+                let message = onSuccess(result)
                 reloadIfVisible()
                 if let message { ToastHUD.shared.show(message: message, duration: 1.8) }
             } catch {
@@ -1222,32 +1271,32 @@ public final class ShelfWindowController: NSObject {
     @objc private func ctxTogglePinboard(_ sender: NSMenuItem) {
         guard let tuple = sender.representedObject as? (String, String, String) else { return }
         let (itemID, boardID, boardName) = tuple
-        if sender.state == .on {
-            try? storage.removeItem(itemID, fromPinboard: boardID)
-            ToastHUD.shared.show(message: "已从「\(boardName)」移出", duration: 1.4)
-        } else {
-            try? storage.addItem(itemID, toPinboard: boardID)
-            ToastHUD.shared.show(message: "已归档到「\(boardName)」", duration: 1.4)
+        changeHistory { [remove = sender.state == .on] storage in
+            if remove {
+                try storage.removeItem(itemID, fromPinboard: boardID)
+                return "已从「\(boardName)」移出"
+            }
+            try storage.addItem(itemID, toPinboard: boardID)
+            return "已归档到「\(boardName)」"
         }
-        reloadItems()
     }
 
     @objc private func ctxNewPinboardForItem(_ sender: NSMenuItem) {
         guard let itemID = sender.representedObject as? String else { return }
         pinboardTabBar.promptCreatePinboard { [weak self] name, hex in
-            guard let self else { return }
-            if let board = try? self.storage.createPinboard(name: name, colorHex: hex) {
-                try? self.storage.addItem(itemID, toPinboard: board.id)
-                self.reloadItems()
-                ToastHUD.shared.show(message: "已创建并归档到「\(board.name)」", duration: 1.6)
+            self?.changeHistory { storage in
+                let board = try storage.createPinboard(name: name, colorHex: hex, itemID: itemID)
+                return "已创建并归档到「\(board.name)」"
             }
         }
     }
 
     @objc private func ctxRemoveFromCurrentPinboard(_ sender: NSMenuItem) {
         guard let tuple = sender.representedObject as? (String, String) else { return }
-        try? storage.removeItem(tuple.0, fromPinboard: tuple.1)
-        reloadItems()
+        changeHistory { storage in
+            try storage.removeItem(tuple.0, fromPinboard: tuple.1)
+            return nil
+        }
     }
 
     @objc private func ctxRenameTitle(_ sender: NSMenuItem) {
@@ -1414,7 +1463,7 @@ extension ShelfWindowController: NSCollectionViewDataSource, NSCollectionViewDel
                 index: idx,
                 storage: storage,
                 boardColorHex: itemPinboardColorHex,
-                showShortcutHint: isCommandHeld
+                showShortcutHint: isCommandHeld && !loadingFromEnd
             )
             cell.onDoubleClick = { [weak self] in
                 self?.performCardAction(at: idx, mode: .originalFormat, simulatePaste: true)

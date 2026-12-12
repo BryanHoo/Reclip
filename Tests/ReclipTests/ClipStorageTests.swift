@@ -46,9 +46,12 @@ struct ClipStorageTests {
             contentHash: "card", contentType: .text, title: "card", plainText: "card",
             representations: [.init(uti: "public.utf8-plain-text", data: Data("card".utf8))]
         )).item
-        let source = try db.createPinboard(name: "A")
+        #expect(throws: (any Error).self) {
+            _ = try db.createPinboard(name: "Missing card", itemID: "missing")
+        }
+        #expect(try db.fetchPinboards().isEmpty)
+        let source = try db.createPinboard(name: "A", itemID: item.id)
         let target = try db.createPinboard(name: "B")
-        try db.addItem(item.id, toPinboard: source.id)
         #expect(throws: (any Error).self) {
             try db.moveItem(item.id, fromPinboard: source.id, toPinboard: "missing")
         }
@@ -80,6 +83,28 @@ struct ClipStorageTests {
         let reps = try PasteExecutor.prepareRepresentations(item: updated, mode: .originalFormat, storage: db)
         #expect(reps.map(\.uti) == ["public.utf8-plain-text"])
         #expect(reps.first?.data == Data("new".utf8))
+    }
+
+    @Test("Cached scans match rebuilt image keys and do not mix different text policies")
+    func cachedDuplicateKeys() throws {
+        let (db, dir) = try makeTempDB()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let strict = DeduplicationPolicy(strategy: .disabled, ignoreWhitespaceDifferences: false,
+                                          deduplicateImagesByPixels: false)
+        let image = NewClipPayload(contentHash: "same-image", contentType: .image, title: "Image",
+            representations: [.init(uti: "public.png", data: makeSamplePNG())])
+        _ = try db.upsertClip(image, policy: strict)
+        try db.rebuildDedupKeys(policy: strict)
+        _ = try db.upsertClip(image, policy: strict)
+        #expect(try db.scanDuplicates(policy: strict).totalDuplicateItemCount == 1)
+        _ = try db.upsertClip(NewClipPayload(contentHash: "a", contentType: .text, title: "a",
+            plainText: "a", representations: []), policy: strict)
+        var relaxed = strict
+        relaxed.ignoreWhitespaceDifferences = true
+        _ = try db.upsertClip(NewClipPayload(contentHash: "b", contentType: .text, title: "b",
+            plainText: " a ", representations: []), policy: relaxed)
+        #expect(try db.scanDuplicates(policy: strict).totalDuplicateItemCount == 1)
+        #expect(try db.scanDuplicates(policy: relaxed).totalDuplicateItemCount == 2)
     }
 
     @Test("A stale duplicate scan cannot merge edited cards", arguments: [true, false])
