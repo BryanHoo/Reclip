@@ -40,7 +40,7 @@ Reclip is an independently maintained open-source fork.
 
 Capture settings let you control website icons and link thumbnails independently. When either is on, Reclip visits newly copied web links to fetch page titles and the selected images. Link previews skip addresses identified as local or private by default.
 
-Opening the shelf returns to History and clears search and filters. History cards show the copy time and source app. On the Finder desktop, Reclip copies without pasting. Direct paste remains available in folder windows and text fields.
+History, Pinboards, and search results load as you scroll. Choose More → Filter by Source App to combine an app filter with content types and keywords. Opening the shelf returns to History and clears search and filters. History cards show the copy time and source app. On the Finder desktop, Reclip copies without pasting. Direct paste remains available in folder windows and text fields.
 
 ## Keyboard Shortcuts
 
