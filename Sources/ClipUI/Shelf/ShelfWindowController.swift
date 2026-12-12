@@ -612,12 +612,11 @@ public final class ShelfWindowController: NSObject {
             for item in items {
                 pinnedBoardByItemID[item.id] = activeBoard
             }
-        } else if !pinboards.isEmpty {
-            for item in items {
-                if let ids = try? storage.pinboardIDs(forItemID: item.id), !ids.isEmpty,
-                   let board = pinboards.first(where: { ids.contains($0.id) }) {
-                    pinnedBoardByItemID[item.id] = board
-                }
+        } else if !pinboards.isEmpty,
+                  let memberships = try? storage.pinboardIDs(forItemIDs: items.map(\.id)) {
+            // 同一条目可属于多个看板，卡片仍按标签栏顺序显示第一个。
+            for (itemID, ids) in memberships {
+                pinnedBoardByItemID[itemID] = pinboards.first { ids.contains($0.id) }
             }
         }
 

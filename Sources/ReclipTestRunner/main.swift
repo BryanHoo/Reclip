@@ -286,6 +286,11 @@ let tests: [(name: String, body: () throws -> Void)] = [
         try db.addItem(pinned.id, toPinboard: board.id)
         let boardIDs = try db.pinboardIDs(forItemID: pinned.id)
         try assertTrue(boardIDs.contains(board.id))
+        let second = try db.createPinboard(name: "Pinned")
+        try db.addItem(pinned.id, toPinboard: second.id)
+        try assertEqual(try db.pinboardIDs(forItemIDs: []), [:])
+        try assertEqual(try db.pinboardIDs(forItemIDs: [pinned.id, "missing"]), [pinned.id: [board.id, second.id]])
+        try db.deletePinboard(id: second.id)
 
         let report = try db.runGarbageCollection(policy: RetentionPolicy(maxItemCount: 100, maxAgeDays: 30), now: now)
         try assertEqual(report.deletedItemCount, 1)
@@ -334,6 +339,15 @@ let tests: [(name: String, body: () throws -> Void)] = [
         try assertEqual(try db.searchClips(query: "报销凭证", contentType: .image, pinboardID: board.id, limit: 10).count, 1)
         try assertEqual(try db.searchClips(query: "剪贴板", contentType: nil, pinboardID: board.id, limit: 10).count, 0)
 
+        try db.touchItem(id: r1.item.id)
+        try assertEqual(try db.searchClips(query: "Notes").map(\.id), [r1.item.id])
+        _ = try db.upsertClip(NewClipPayload(
+            contentHash: r1.item.contentHash, contentType: .text, title: r1.item.title,
+            plainText: r1.item.plainText, sourceAppName: "TextEdit", representations: []
+        ))
+        try assertTrue(try db.searchClips(query: "Notes").isEmpty)
+        try assertEqual(try db.searchClips(query: "TextEdit").map(\.id), [r1.item.id])
+
         // Edit plain text and verify FTS5 trigger sync
         try db.updatePlainText(itemID: r1.item.id, newText: "全新编辑后的量子计算笔记")
         try assertEqual(try db.searchClips(query: "量子计算", contentType: nil, pinboardID: nil, limit: 10).count, 1)
@@ -371,7 +385,7 @@ let tests: [(name: String, body: () throws -> Void)] = [
             contentHash: "hash-backup-1",
             contentType: .text,
             title: "Backup Item",
-            plainText: "Backup Roundtrip Payload",
+            plainText: " Backup Roundtrip Payload ",
             representations: [ClipRepresentationInput(uti: "public.utf8-plain-text", data: bigBlob)],
             timestamp: 5000
         )).item
@@ -386,6 +400,8 @@ let tests: [(name: String, body: () throws -> Void)] = [
         try db1.exportBackup(to: zipURL)
         try assertTrue(FileManager.default.fileExists(atPath: zipURL.path))
 
+        let strict = DeduplicationPolicy(ignoreWhitespaceDifferences: false)
+        try db2.rebuildDedupKeys(policy: strict)
         let importReport = try db2.importBackup(from: zipURL)
         try assertEqual(importReport.importedItems, 1)
         try assertEqual(importReport.importedPinboards, 1)
@@ -396,6 +412,45 @@ let tests: [(name: String, body: () throws -> Void)] = [
         try assertEqual(restoredItems.count, 1)
         let restoredReps = try db2.fetchRepresentations(forItemID: restoredItems[0].id)
         try assertEqual(try db2.loadRepresentationData(restoredReps[0]), bigBlob)
+
+        let repeated = try db2.importBackup(from: zipURL)
+        try assertEqual(repeated.importedItems, 0)
+        try assertEqual(repeated.importedPinboards, 0)
+        try assertEqual(try db2.fetchRepresentations(forItemID: item.id), restoredReps)
+        try assertEqual(try db2.pinboardIDs(forItemID: item.id), [board.id])
+        let trimmed = try db2.upsertClip(NewClipPayload(
+            contentHash: "trimmed", contentType: .text, title: "Trimmed",
+            plainText: "Backup Roundtrip Payload", representations: []
+        ), policy: strict)
+        try assertTrue(!trimmed.wasDeduplicated)
+    }),
+
+    ("Deduplication: policy changes, relaunch and text edits", {
+        let (db, dir) = try makeTempDB()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let strict = DeduplicationPolicy(ignoreWhitespaceDifferences: false)
+        let original = try db.upsertClip(NewClipPayload(
+            contentHash: "original", contentType: .text, title: "alpha",
+            plainText: " alpha ", representations: []
+        )).item
+        try db.rebuildDedupKeys(policy: .default)
+        try db.rebuildDedupKeys(policy: strict)
+        let reopened = try DatabaseManager(baseDirectory: dir)
+        try reopened.rebuildDedupKeys(policy: strict)
+        let alpha = try reopened.upsertClip(NewClipPayload(
+            contentHash: "alpha", contentType: .text, title: "alpha",
+            plainText: "alpha", representations: []
+        ), policy: strict)
+        try assertTrue(!alpha.wasDeduplicated)
+        try reopened.updatePlainText(itemID: original.id, newText: " beta ")
+        let beta = NewClipPayload(contentHash: "beta", contentType: .text, title: "beta",
+                                  plainText: "beta", representations: [])
+        let distinct = try reopened.upsertClip(beta, policy: strict)
+        try assertTrue(!distinct.wasDeduplicated)
+        try reopened.deleteItem(id: distinct.item.id)
+        try reopened.rebuildDedupKeys(policy: .default)
+        try assertEqual(try reopened.upsertClip(beta).item.id, original.id)
     }),
 
     ("VisionOCRWorker: local Apple Vision offline text recognition", {

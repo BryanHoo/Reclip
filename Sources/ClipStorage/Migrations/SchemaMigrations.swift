@@ -146,6 +146,28 @@ enum SchemaMigrations {
                 """)
         }
 
+        migrator.registerMigration("v3_incremental_indexing") { db in
+            // 保留已有全文索引；置顶、去重等操作不应重写未变化的搜索内容。
+            try db.execute(sql: """
+                DROP TRIGGER clip_items_au;
+                CREATE TRIGGER clip_items_au
+                AFTER UPDATE OF title, plain_text, ocr_text, source_app_name ON clip_items
+                WHEN old.title IS NOT new.title OR old.plain_text IS NOT new.plain_text
+                  OR old.ocr_text IS NOT new.ocr_text OR old.source_app_name IS NOT new.source_app_name
+                BEGIN
+                    INSERT INTO clip_items_fts(clip_items_fts, rowid, title, plain_text, ocr_text, source_app_name)
+                    VALUES ('delete', old.rowid, old.title, old.plain_text, old.ocr_text, old.source_app_name);
+                    INSERT INTO clip_items_fts(rowid, title, plain_text, ocr_text, source_app_name)
+                    VALUES (new.rowid, new.title, new.plain_text, new.ocr_text, new.source_app_name);
+                END;
+
+                CREATE TABLE dedup_state (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    policy BLOB NOT NULL
+                );
+                """)
+        }
+
         return migrator
     }
 }

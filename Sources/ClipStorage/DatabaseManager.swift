@@ -527,7 +527,7 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
                 contentType: contentType,
                 plainText: newText,
                 previewMeta: meta,
-                policy: .default
+                policy: try storedKeyPolicy(db) ?? .default
             )
             let newExactHash = DeduplicationFingerprint.computeKey(
                 contentType: contentType,
@@ -673,13 +673,23 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
     }
 
     public func pinboardIDs(forItemID itemID: String) throws -> Set<String> {
-        try dbPool.read { db in
-            let ids = try String.fetchAll(
+        try pinboardIDs(forItemIDs: [itemID])[itemID] ?? []
+    }
+
+    public func pinboardIDs(forItemIDs itemIDs: [String]) throws -> [String: Set<String>] {
+        guard !itemIDs.isEmpty else { return [:] }
+        return try dbPool.read { db in
+            let placeholders = Array(repeating: "?", count: itemIDs.count).joined(separator: ",")
+            let rows = try Row.fetchAll(
                 db,
-                sql: "SELECT pinboard_id FROM pinboard_items WHERE item_id = ?",
-                arguments: [itemID]
+                sql: "SELECT item_id, pinboard_id FROM pinboard_items WHERE item_id IN (\(placeholders))",
+                arguments: StatementArguments(itemIDs)
             )
-            return Set(ids)
+            var memberships: [String: Set<String>] = [:]
+            for row in rows {
+                memberships[row["item_id"], default: []].insert(row["pinboard_id"])
+            }
+            return memberships
         }
     }
 
@@ -724,29 +734,63 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
 
     // MARK: - Deduplication Management
 
+    private func storedKeyPolicy(_ db: Database) throws -> DeduplicationPolicy? {
+        guard let data = try Data.fetchOne(db, sql: "SELECT policy FROM dedup_state") else { return nil }
+        return try JSONDecoder().decode(DeduplicationPolicy.self, from: data)
+    }
+
+    // 只比较参与指纹计算的选项。规则标记和对应的全部键必须在同一事务中提交；
+    // 将来指纹算法变更时，迁移中清空 dedup_state 即可触发一次全量重算。
+    private func updateKeyPolicy(_ policy: DeduplicationPolicy, db: Database) throws -> Bool {
+        let keyPolicy = DeduplicationPolicy(
+            mergeAcrossTextFormats: policy.mergeAcrossTextFormats,
+            ignoreWhitespaceDifferences: policy.ignoreWhitespaceDifferences,
+            normalizeURLsAndColors: policy.normalizeURLsAndColors,
+            deduplicateImagesByPixels: policy.deduplicateImagesByPixels
+        )
+        guard try storedKeyPolicy(db) != keyPolicy else { return false }
+        try db.execute(
+            sql: "INSERT OR REPLACE INTO dedup_state (id, policy) VALUES (1, ?)",
+            arguments: [try JSONEncoder().encode(keyPolicy)]
+        )
+        return true
+    }
+
+    private func refreshKey(for row: Row, db: Database, policy: DeduplicationPolicy) throws -> (ClipItem, String) {
+        var item = Self.clipItem(from: row)
+        let (key, updatedMetaJSON) = computeDedupKeyAndUpdatedMeta(for: item, db: db, policy: policy)
+        if let updatedMetaJSON {
+            item.previewMetaJSON = updatedMetaJSON
+            try db.execute(
+                sql: "UPDATE clip_items SET dedup_key = ?, preview_meta_json = ? WHERE id = ?",
+                arguments: [key, updatedMetaJSON, item.id]
+            )
+        } else if (row["dedup_key"] as String?) != key {
+            try db.execute(
+                sql: "UPDATE clip_items SET dedup_key = ? WHERE id = ?",
+                arguments: [key, item.id]
+            )
+        }
+        return (item, key)
+    }
+
+    private func refreshKeys(db: Database, policy: DeduplicationPolicy, all: Bool) throws {
+        let sql = all ? "SELECT * FROM clip_items" : "SELECT * FROM clip_items WHERE dedup_key IS NULL OR dedup_key = ''"
+        for row in try Row.fetchAll(db, sql: sql) {
+            _ = try refreshKey(for: row, db: db, policy: policy)
+        }
+    }
+
     public func rebuildDedupKeys(policy: DeduplicationPolicy) throws {
         try dbPool.write { db in
-            let rows = try Row.fetchAll(db, sql: "SELECT * FROM clip_items")
-            for row in rows {
-                let item = Self.clipItem(from: row)
-                let (key, updatedMetaJSON) = computeDedupKeyAndUpdatedMeta(for: item, db: db, policy: policy)
-                if let updatedMetaJSON {
-                    try db.execute(
-                        sql: "UPDATE clip_items SET dedup_key = ?, preview_meta_json = ? WHERE id = ?",
-                        arguments: [key, updatedMetaJSON, item.id]
-                    )
-                } else {
-                    try db.execute(
-                        sql: "UPDATE clip_items SET dedup_key = ? WHERE id = ?",
-                        arguments: [key, item.id]
-                    )
-                }
-            }
+            let changed = try updateKeyPolicy(policy, db: db)
+            try refreshKeys(db: db, policy: policy, all: changed)
         }
     }
 
     public func scanDuplicates(policy: DeduplicationPolicy) throws -> DuplicateScanReport {
         try dbPool.write { db in
+            _ = try updateKeyPolicy(policy, db: db)
             let rows = try Row.fetchAll(
                 db,
                 sql: "SELECT * FROM clip_items ORDER BY last_copied_at DESC, created_at DESC"
@@ -757,23 +801,7 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
             var keyOrder: [String] = []
 
             for row in rows {
-                var item = Self.clipItem(from: row)
-                let (key, updatedMetaJSON) = computeDedupKeyAndUpdatedMeta(for: item, db: db, policy: policy)
-                if let updatedMetaJSON {
-                    item.previewMetaJSON = updatedMetaJSON
-                    try db.execute(
-                        sql: "UPDATE clip_items SET dedup_key = ?, preview_meta_json = ? WHERE id = ?",
-                        arguments: [key, updatedMetaJSON, item.id]
-                    )
-                } else {
-                    let storedKey: String? = row["dedup_key"]
-                    if storedKey != key {
-                        try db.execute(
-                            sql: "UPDATE clip_items SET dedup_key = ? WHERE id = ?",
-                            arguments: [key, item.id]
-                        )
-                    }
-                }
+                let (item, key) = try refreshKey(for: row, db: db, policy: policy)
 
                 if buckets[key] == nil {
                     keyOrder.append(key)
@@ -1212,7 +1240,7 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
 
         try dbPool.write { db in
             var idMap: [String: String] = [:]
-            let hasDedupKey = srcItems.first?.columnNames.contains("dedup_key") ?? false
+            var insertedIDs = Set<String>()
             let hasDupCount = srcItems.first?.columnNames.contains("duplicate_count") ?? false
 
             for row in srcItems {
@@ -1222,38 +1250,44 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
                     idMap[srcID] = existingID
                     continue
                 }
-                let srcDedupKey: String = (hasDedupKey ? (row["dedup_key"] as String?) : nil) ?? hash
                 let srcDupCount: Int = (hasDupCount ? (row["duplicate_count"] as Int?) : nil) ?? 0
-                idMap[srcID] = srcID
                 try db.execute(
                     sql: """
                     INSERT OR IGNORE INTO clip_items (
                         id, content_hash, dedup_key, content_type, title, plain_text, ocr_text,
                         source_bundle_id, source_app_name, preview_meta_json,
                         thumbnail_path, byte_size, created_at, last_copied_at, duplicate_count
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     arguments: [
-                        srcID, hash, srcDedupKey, row["content_type"], row["title"], row["plain_text"], row["ocr_text"],
+                        srcID, hash, row["content_type"], row["title"], row["plain_text"], row["ocr_text"],
                         row["source_bundle_id"], row["source_app_name"], row["preview_meta_json"],
                         row["thumbnail_path"], row["byte_size"], row["created_at"], row["last_copied_at"], srcDupCount
                     ]
                 )
                 if db.changesCount > 0 {
+                    idMap[srcID] = srcID
+                    insertedIDs.insert(srcID)
                     importedItems += 1
                 }
             }
 
             for row in srcReps {
                 let srcItemID: String = row["item_id"]
-                guard let mappedID = idMap[srcItemID], mappedID == srcItemID else { continue }
+                // 同一备份再次导入时 ID 仍相等，但已有条目只需映射看板，不再追加格式数据。
+                guard insertedIDs.contains(srcItemID) else { continue }
                 try db.execute(
                     sql: """
                     INSERT INTO clip_representations (item_id, uti, inline_data, blob_hash, byte_size)
                     VALUES (?, ?, ?, ?, ?)
                     """,
-                    arguments: [mappedID, row["uti"], row["inline_data"], row["blob_hash"], row["byte_size"]]
+                    arguments: [srcItemID, row["uti"], row["inline_data"], row["blob_hash"], row["byte_size"]]
                 )
+            }
+
+            // 备份可能使用不同的去重规则；等原始格式就位后再按本库规则补齐指纹。
+            if !insertedIDs.isEmpty {
+                try refreshKeys(db: db, policy: storedKeyPolicy(db) ?? .default, all: false)
             }
 
             for row in srcBoards {

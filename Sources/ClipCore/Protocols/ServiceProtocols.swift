@@ -70,6 +70,7 @@ public protocol ClipStorageProtocol: Sendable {
     func addItem(_ itemID: String, toPinboard pinboardID: String) throws
     func removeItem(_ itemID: String, fromPinboard pinboardID: String) throws
     func pinboardIDs(forItemID itemID: String) throws -> Set<String>
+    func pinboardIDs(forItemIDs itemIDs: [String]) throws -> [String: Set<String>]
     func fetchItems(inPinboard pinboardID: String, contentType: ContentType?, limit: Int, offset: Int) throws -> [ClipItem]
 
     // Deduplication Management
