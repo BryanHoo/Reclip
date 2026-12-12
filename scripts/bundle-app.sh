@@ -32,6 +32,8 @@ echo "==> Assembling $APP_DIR..."
 rm -rf "$APP_DIR"
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 
+# 保留框架的版本符号链接及安装助手，确保应用移出构建目录后也能更新。
+ditto "$(dirname "$BIN_PATH")/Sparkle.framework" "$CONTENTS_DIR/Frameworks/Sparkle.framework"
 cp "$BIN_PATH" "$MACOS_DIR/Reclip"
 chmod +x "$MACOS_DIR/Reclip"
 cp "$ROOT_DIR/LICENSE" "$RESOURCES_DIR/LICENSE"
@@ -62,9 +64,9 @@ cat > "$CONTENTS_DIR/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.3.0</string>
+    <string>0.4.0</string>
     <key>CFBundleVersion</key>
-    <string>4</string>
+    <string>5</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSUIElement</key>
@@ -73,6 +75,18 @@ cat > "$CONTENTS_DIR/Info.plist" <<'PLIST'
     <true/>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
+    <key>SUFeedURL</key>
+    <string>https://github.com/BryanHoo/Reclip/releases/latest/download/appcast.xml</string>
+    <key>SUPublicEDKey</key>
+    <string>YsA2h6wKjB9Xn2ae81UK6KnkZe2sndSFG3j5vAkz4Pw=</string>
+    <key>SUEnableAutomaticChecks</key>
+    <false/>
+    <key>SUAllowsAutomaticUpdates</key>
+    <false/>
+    <key>SUVerifyUpdateBeforeExtraction</key>
+    <true/>
+    <key>SURequireSignedFeed</key>
+    <true/>
 </dict>
 </plist>
 PLIST

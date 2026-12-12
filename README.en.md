@@ -61,7 +61,9 @@ Opening the shelf returns to History and clears search and filters. History card
 
 ## Download & Install (macOS 14.0+, Apple Silicon)
 
-Download `Reclip-v<version>-arm64.dmg` from the [latest GitHub release](https://github.com/BryanHoo/Reclip/releases/latest). Open the disk image, drag **Reclip.app** into **Applications**, then launch it from there. If you're upgrading, quit Reclip before replacing the old version.
+Download `Reclip-v<version>-arm64.dmg` from the [latest GitHub release](https://github.com/BryanHoo/Reclip/releases/latest). Open the disk image, drag **Reclip.app** into **Applications**, then launch it from there. If your old version lacks Check for Updates, quit Reclip before replacing it manually.
+
+On the first launch after each boot, Reclip checks GitHub for the latest stable release. You can install it and relaunch in the app. Skip This Version silences automatic reminders only for that version. You can still install a skipped update via Preferences → General → Check for Updates.
 
 If you're upgrading from Clio, Reclip reads your existing local clipboard history and Pinboards. The [changelog](CHANGELOG.md) lists the changes in each release.
 
@@ -80,6 +82,12 @@ Use Xcode or Command Line Tools with Swift 6 and the macOS 26 SDK or newer.
 ditto build/Reclip.app /Applications/Reclip.app
 open /Applications/Reclip.app
 ```
+
+### Publishing In-App Updates (Maintainers)
+
+The public key (`SUPublicEDKey`) is embedded in `scripts/bundle-app.sh`. Local builds require no update key setup. Releases use the matching private key from the `SPARKLE_PRIVATE_KEY` GitHub Actions secret. Back up the [Sparkle signing key](https://sparkle-project.org/documentation/publishing/) stored under the `Reclip` account in Keychain securely. Never commit it or regenerate it for each release.
+
+Increment both the display version and build number (`CFBundleVersion`) in `scripts/bundle-app.sh` before pushing a matching `vX.Y.Z` tag. The Release workflow publishes the signed `appcast.xml` alongside the notarized DMG. Prereleases stay out of the update feed.
 
 ### Accessibility Permission (for Direct Paste)
 

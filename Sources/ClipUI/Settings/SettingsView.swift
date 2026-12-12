@@ -642,6 +642,7 @@ private struct HotKeyRecorderButton: View {
 
 struct SettingsView: View {
     @ObservedObject var viewModel: SettingsViewModel
+    let onCheckForUpdates: () -> Void
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -803,6 +804,16 @@ struct SettingsView: View {
                 .toggleStyle(.switch)
                 .accessibilityLabel("在菜单栏显示 \(ClioConstants.appName) 图标")
                 .onChange(of: viewModel.showMenuBarIcon) { _, _ in viewModel.saveGeneralSettings() }
+
+                if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+                    Divider().opacity(0.4)
+                    HStack {
+                        Text("\(ClioConstants.appName) \(version)")
+                            .font(.system(size: 13, weight: .medium))
+                        Spacer()
+                        Button("检查更新…", action: onCheckForUpdates)
+                    }
+                }
             }
 
             SettingsCard(title: "历史保留策略", icon: "clock.arrow.circlepath", iconColor: Color(red: 0.49, green: 0.23, blue: 0.93)) {

@@ -88,6 +88,25 @@ func makeTextPNG(text: String) -> Data {
 // MARK: - Test Cases
 
 let tests: [(name: String, body: () throws -> Void)] = [
+    ("Updates: check once per boot and keep skips across manual checks", {
+        let suite = "ReclipTestRunner.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else {
+            throw AssertionError(message: "无法创建临时设置域")
+        }
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let reminders = UpdateReminders(defaults: defaults)
+        try assertTrue(reminders.beginAutomaticCheck(bootID: "first"))
+        try assertTrue(reminders.shouldOffer(version: "0.4.0", userInitiated: false))
+        reminders.ignoredVersion = "0.4.0"
+
+        let reopened = UpdateReminders(defaults: defaults)
+        try assertTrue(!reopened.beginAutomaticCheck(bootID: "first"))
+        try assertTrue(reopened.shouldOffer(version: "0.4.0", userInitiated: true))
+        try assertTrue(reopened.beginAutomaticCheck(bootID: "second"))
+        try assertTrue(!reopened.shouldOffer(version: "0.4.0", userInitiated: false))
+        try assertTrue(reopened.shouldOffer(version: "0.4.1", userInitiated: false))
+    }),
     ("SettingsStore: menu bar icon defaults to visible and persists changes", {
         let suiteName = "ReclipTestRunner.\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: suiteName) else {

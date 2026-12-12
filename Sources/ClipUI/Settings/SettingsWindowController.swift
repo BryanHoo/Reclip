@@ -6,16 +6,19 @@ import SwiftUI
 public final class SettingsWindowController {
     private let settingsStore: SettingsStore
     private let storage: any ClipStorageProtocol
+    private let onCheckForUpdates: () -> Void
     private let onDataChanged: () -> Void
     private var window: NSWindow?
 
     public init(
         settingsStore: SettingsStore,
         storage: any ClipStorageProtocol,
+        onCheckForUpdates: @escaping () -> Void,
         onDataChanged: @escaping () -> Void
     ) {
         self.settingsStore = settingsStore
         self.storage = storage
+        self.onCheckForUpdates = onCheckForUpdates
         self.onDataChanged = onDataChanged
     }
 
@@ -31,7 +34,7 @@ public final class SettingsWindowController {
             storage: storage,
             onDataChanged: onDataChanged
         )
-        let hosting = NSHostingController(rootView: SettingsView(viewModel: vm))
+        let hosting = NSHostingController(rootView: SettingsView(viewModel: vm, onCheckForUpdates: onCheckForUpdates))
         let win = NSWindow(contentViewController: hosting)
         win.title = "\(ClioConstants.appName) 偏好设置"
         win.titleVisibility = .hidden

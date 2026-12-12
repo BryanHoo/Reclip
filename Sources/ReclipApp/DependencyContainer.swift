@@ -19,6 +19,7 @@ final class DependencyContainer {
     let settingsWindowController: SettingsWindowController
     let hotKeyManager: GlobalHotKeyManager
     let statusBarController: StatusBarController
+    private let updater = AppUpdater()
 
     private var gcTimer: Timer?
     private var registeredHotKey: HotKeyCombo
@@ -63,6 +64,7 @@ final class DependencyContainer {
         self.settingsWindowController = SettingsWindowController(
             settingsStore: settingsStore,
             storage: storage,
+            onCheckForUpdates: updater.checkManually,
             onDataChanged: { [weak shelf] in
                 shelf?.reloadIfVisible()
             }
@@ -174,6 +176,7 @@ final class DependencyContainer {
             }
         }
         gcTimer?.tolerance = 180
+        updater.checkOnFirstLaunch()
     }
 
     func stopServices() {

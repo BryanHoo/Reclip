@@ -16,7 +16,8 @@ let package = Package(
         .library(name: "ClipUI", targets: ["ClipUI"])
     ],
     dependencies: [
-        .package(url: "https://github.com/groue/GRDB.swift.git", from: "7.0.0")
+        .package(url: "https://github.com/groue/GRDB.swift.git", from: "7.0.0"),
+        .package(url: "https://github.com/sparkle-project/Sparkle.git", exact: "2.10.1")
     ],
     targets: [
         .target(
@@ -61,13 +62,17 @@ let package = Package(
         .executableTarget(
             name: "ReclipApp",
             dependencies: [
+                .product(name: "Sparkle", package: "Sparkle"),
                 "ClipCore",
                 "ClipStorage",
                 "ClipCapture",
                 "ClipEnrichment",
                 "ClipUI"
             ],
-            path: "Sources/ReclipApp"
+            path: "Sources/ReclipApp",
+            linkerSettings: [
+                .unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])
+            ]
         ),
         .executableTarget(
             name: "ReclipTestRunner",
