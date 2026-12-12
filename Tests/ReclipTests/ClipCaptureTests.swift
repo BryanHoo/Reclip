@@ -1,5 +1,5 @@
 import AppKit
-import ClipCapture
+@testable import ClipCapture
 import ClipCore
 import ClipStorage
 import Foundation
@@ -7,6 +7,29 @@ import Testing
 
 @Suite("ClipCapture Privacy & Classification Tests")
 struct ClipCaptureTests {
+    @MainActor
+    @Test("Delayed paste never posts Cmd+V after another copy")
+    func delayedPaste() {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        board.clearContents()
+        board.setString("selected", forType: .string)
+        let written = board.changeCount
+        let unchanged = PasteExecutor.delayedPaste(on: board, writtenCount: written) { true }
+        #expect(unchanged == .pasted)
+        board.clearContents()
+        board.setString("new", forType: .string)
+        let result = PasteExecutor.delayedPaste(on: board, writtenCount: written) {
+            Issue.record("剪贴板改变后仍发送了粘贴快捷键")
+            return true
+        }
+        guard case .failed = result else {
+            Issue.record("应取消直贴")
+            return
+        }
+        #expect(board.string(forType: .string) == "new")
+    }
+
     @Test("PrivacyGuard blocks concealed, transient, 1Password, internal, and blacklisted sources")
     func privacyGuardFiltering() {
         let guardEngine = PrivacyGuard(ignoredBundleIDs: ["com.1password.1password", "com.apple.Passwords"])

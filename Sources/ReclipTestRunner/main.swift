@@ -476,6 +476,7 @@ let tests: [(name: String, body: () throws -> Void)] = [
         try assertEqual(stats.pinboardCount, 1)
         try assertTrue(stats.blobsBytes >= 72 * 1024, "Expected blobsBytes >= 72KB")
 
+        try Data("old backup".utf8).write(to: zipURL)
         try db1.exportBackup(to: zipURL)
         try assertTrue(FileManager.default.fileExists(atPath: zipURL.path))
 
@@ -502,6 +503,56 @@ let tests: [(name: String, body: () throws -> Void)] = [
             plainText: "Backup Roundtrip Payload", representations: []
         ), policy: strict)
         try assertTrue(!trimmed.wasDeduplicated)
+    }),
+
+    ("Backup: restore distinct IDs with identical content and preserve local edits", {
+        let (source, dir) = try makeTempDB()
+        let (target, targetDir) = try makeTempDB()
+        defer {
+            try? FileManager.default.removeItem(at: dir)
+            try? FileManager.default.removeItem(at: targetDir)
+        }
+        let zip = dir.appendingPathComponent("backup.zip")
+        let bytes = Data(repeating: 65, count: 72 * 1024)
+        let payload = NewClipPayload(contentHash: "same", contentType: .text, title: "Same",
+            plainText: "Same", representations: [.init(uti: "public.utf8-plain-text", data: bytes)])
+        let disabled = DeduplicationPolicy(strategy: .disabled)
+        let first = try source.upsertClip(payload, policy: disabled).item
+        let second = try source.upsertClip(payload, policy: disabled).item
+        let board = try source.createPinboard(name: "收藏", colorHex: "#AF52DE")
+        try source.addItem(second.id, toPinboard: board.id)
+        try source.exportBackup(to: zip)
+
+        try assertEqual(try target.importBackup(from: zip).importedItems, 2)
+        try assertEqual(try target.pinboardIDs(forItemID: first.id), [])
+        try assertEqual(try target.pinboardIDs(forItemID: second.id), [board.id])
+        for id in [first.id, second.id] {
+            let reps = try target.fetchRepresentations(forItemID: id)
+            try assertEqual(reps.count, 1)
+            try assertEqual(try target.loadRepresentationData(reps[0]), bytes)
+        }
+        try target.updatePlainText(itemID: second.id, newText: "Local edit")
+        try assertEqual(try target.importBackup(from: zip).importedItems, 0)
+        try assertEqual(try target.fetchItem(id: second.id)?.plainText, "Local edit")
+        try assertEqual(try target.fetchRepresentations(forItemID: second.id).count, 1)
+        try assertEqual(try target.pinboardIDs(forItemID: first.id), [])
+    }),
+
+    ("Backup: failed replacement leaves the existing destination intact", {
+        let (db, dir) = try makeTempDB()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let destination = dir.appendingPathComponent("existing.zip", isDirectory: true)
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
+        let original = destination.appendingPathComponent("original.zip")
+        try db.exportBackup(to: original)
+        let bytes = try Data(contentsOf: original)
+        do {
+            try db.exportBackup(to: destination)
+        } catch {
+            try assertEqual(try Data(contentsOf: original), bytes)
+            return
+        }
+        throw AssertionError(message: "备份不应覆盖目录")
     }),
 
     ("Deduplication: policy changes, relaunch and text edits", {

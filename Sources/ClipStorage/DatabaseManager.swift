@@ -1253,19 +1253,27 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
             }
         }
 
-        if fm.fileExists(atPath: zipURL.path) {
-            try fm.removeItem(at: zipURL)
-        }
+        // 同目录压缩，成功后才替换旧备份。磁盘不足或 ditto 中断时只清理临时文件。
+        let pendingZIP = zipURL.deletingLastPathComponent()
+            .appendingPathComponent(".ReclipBackup-\(UUID().uuidString).zip")
+        defer { try? fm.removeItem(at: pendingZIP) }
 
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
-        proc.arguments = ["-c", "-k", "--sequesterRsrc", stagingDir.path, zipURL.path]
+        proc.arguments = ["-c", "-k", "--sequesterRsrc", stagingDir.path, pendingZIP.path]
         try proc.run()
         proc.waitUntilExit()
         guard proc.terminationStatus == 0 else {
             throw NSError(domain: "ClioBackup", code: Int(proc.terminationStatus), userInfo: [
                 NSLocalizedDescriptionKey: "压缩备份文件失败 (ditto exit \(proc.terminationStatus))"
             ])
+        }
+        var isDirectory: ObjCBool = false
+        if fm.fileExists(atPath: zipURL.path, isDirectory: &isDirectory) {
+            guard !isDirectory.boolValue else { throw CocoaError(.fileWriteFileExists) }
+            _ = try fm.replaceItemAt(zipURL, withItemAt: pendingZIP)
+        } else {
+            try fm.moveItem(at: pendingZIP, to: zipURL)
         }
     }
 
@@ -1318,25 +1326,24 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
         var importedPinboards = 0
 
         try dbPool.write { db in
-            var idMap: [String: String] = [:]
+            // 关闭去重时，同内容的条目可以有不同标题、时间和看板。恢复只按 ID 合并。
+            var sourceIDs = Set<String>()
             var insertedIDs = Set<String>()
             let hasDupCount = srcItems.first?.columnNames.contains("duplicate_count") ?? false
 
             for row in srcItems {
                 let srcID: String = row["id"]
                 let hash: String = row["content_hash"]
-                if let existingID = try String.fetchOne(db, sql: "SELECT id FROM clip_items WHERE content_hash = ?", arguments: [hash]) {
-                    idMap[srcID] = existingID
-                    continue
-                }
+                sourceIDs.insert(srcID)
                 let srcDupCount: Int = (hasDupCount ? (row["duplicate_count"] as Int?) : nil) ?? 0
                 try db.execute(
                     sql: """
-                    INSERT OR IGNORE INTO clip_items (
+                    INSERT INTO clip_items (
                         id, content_hash, dedup_key, content_type, title, plain_text, ocr_text,
                         source_bundle_id, source_app_name, preview_meta_json,
                         thumbnail_path, byte_size, created_at, last_copied_at, duplicate_count
                     ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(id) DO NOTHING
                     """,
                     arguments: [
                         srcID, hash, row["content_type"], row["title"], row["plain_text"], row["ocr_text"],
@@ -1345,7 +1352,6 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
                     ]
                 )
                 if db.changesCount > 0 {
-                    idMap[srcID] = srcID
                     insertedIDs.insert(srcID)
                     importedItems += 1
                 }
@@ -1385,13 +1391,13 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
             for row in srcBoardItems {
                 let boardID: String = row["pinboard_id"]
                 let srcItemID: String = row["item_id"]
-                guard let mappedID = idMap[srcItemID] else { continue }
+                guard sourceIDs.contains(srcItemID) else { continue }
                 try db.execute(
                     sql: """
                     INSERT OR IGNORE INTO pinboard_items (pinboard_id, item_id, sort_order, pinned_at)
                     VALUES (?, ?, ?, ?)
                     """,
-                    arguments: [boardID, mappedID, row["sort_order"], row["pinned_at"]]
+                    arguments: [boardID, srcItemID, row["sort_order"], row["pinned_at"]]
                 )
             }
         }

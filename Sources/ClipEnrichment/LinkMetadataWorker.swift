@@ -50,19 +50,8 @@ public final class LinkMetadataWorker: LinkMetadataServiceProtocol, @unchecked S
     private func fetchAndPersist(itemID: String, url: URL, existingMeta: PreviewMetadata) async {
         guard policy.allows(url) else { return }
         do {
-            var request = URLRequest(url: url)
-            request.httpMethod = "GET"
-            request.timeoutInterval = 6
-
-            let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse,
-                  (200...299).contains(http.statusCode),
-                  !data.isEmpty else {
-                return
-            }
-
-            // Cap HTML parse slice to first 256 KB
-            let slice = data.prefix(256 * 1024)
+            guard let (slice, http) = try await Self.download(url, session: session, maxBytes: 256 * 1024,
+                                                             allowPrefix: true) else { return }
             guard let html = String(data: slice, encoding: .utf8)
                 ?? String(data: slice, encoding: .isoLatin1) else {
                 return
@@ -109,18 +98,24 @@ public final class LinkMetadataWorker: LinkMetadataServiceProtocol, @unchecked S
 
     private func downloadSmallData(from url: URL, maxBytes: Int) async -> Data? {
         guard policy.allows(url) else { return nil }
-        do {
-            let (data, response) = try await session.data(from: url)
-            guard let http = response as? HTTPURLResponse,
-                  (200...299).contains(http.statusCode),
-                  !data.isEmpty,
-                  data.count <= maxBytes else {
-                return nil
-            }
-            return data
-        } catch {
-            return nil
+        return try? await Self.download(url, session: session, maxBytes: maxBytes)?.0
+    }
+
+    static func download(_ url: URL, session: URLSession, maxBytes: Int,
+                         allowPrefix: Bool = false) async throws -> (Data, HTTPURLResponse)? {
+        let (bytes, response) = try await session.bytes(from: url)
+        defer { bytes.task.cancel() }
+        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
+              allowPrefix || http.expectedContentLength <= Int64(maxBytes) else { return nil }
+
+        // 响应可能没有长度声明，按实际读取量限流。网页只需前缀，图片需读到结尾确认未超限。
+        var data = Data()
+        for try await byte in bytes {
+            guard data.count < maxBytes else { return nil }
+            data.append(byte)
+            if allowPrefix && data.count == maxBytes { break }
         }
+        return data.isEmpty ? nil : (data, http)
     }
 
     public static func parseHTMLMetadata(html: String, baseURL: URL) -> ParsedHTMLMetadata {

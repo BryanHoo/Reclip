@@ -55,12 +55,13 @@ public final class PasteExecutor: @unchecked Sendable {
                     completion?(.failed("剪贴板内容已变化"))
                     return
                 }
-                try writeToPasteboard(item: item, mode: mode, representations: reps)
+                let writtenCount = try writeToPasteboard(item: item, mode: mode, representations: reps)
                 if moveToTopOnPaste {
                     let timestamp = Date().timeIntervalSince1970
                     Task.detached { try? storage.touchItem(id: item.id, at: timestamp) }
                 }
-                finishPaste(simulatePaste: simulatePaste, targetApplication: targetApplication, completion: completion)
+                finishPaste(simulatePaste: simulatePaste, writtenCount: writtenCount,
+                            targetApplication: targetApplication, completion: completion)
             } catch {
                 completion?(.failed(error.localizedDescription))
             }
@@ -68,7 +69,7 @@ public final class PasteExecutor: @unchecked Sendable {
     }
 
     @MainActor
-    private func finishPaste(simulatePaste: Bool, targetApplication: NSRunningApplication?,
+    private func finishPaste(simulatePaste: Bool, writtenCount: Int, targetApplication: NSRunningApplication?,
                              completion: (@MainActor (PasteResult) -> Void)?) {
         // Release app activation immediately so the target app regains keyboard focus cleanly
         if NSApplication.shared.isActive {
@@ -91,9 +92,16 @@ public final class PasteExecutor: @unchecked Sendable {
 
         let delayMs = max(30, min(pasteDelayMilliseconds, 250))
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delayMs)) {
-            let success = Self.postCommandV()
-            completion?(success ? .pasted : .failed("CGEvent 模拟粘贴失败"))
+            let result = Self.delayedPaste(on: .general, writtenCount: writtenCount, post: Self.postCommandV)
+            completion?(result)
         }
+    }
+
+    @MainActor
+    static func delayedPaste(on board: NSPasteboard, writtenCount: Int, post: () -> Bool) -> PasteResult {
+        // 等待目标应用恢复焦点期间可能发生新的复制，不能把新内容发送给原目标。
+        guard board.changeCount == writtenCount else { return .failed("剪贴板已变化，已取消直贴") }
+        return post() ? .pasted : .failed("CGEvent 模拟粘贴失败")
     }
 
     static func prepareRepresentations(item: ClipItem, mode: PasteMode,
@@ -111,7 +119,7 @@ public final class PasteExecutor: @unchecked Sendable {
     }
 
     @MainActor
-    private func writeToPasteboard(item: ClipItem, mode: PasteMode, representations: [ClipRepresentationInput]) throws {
+    private func writeToPasteboard(item: ClipItem, mode: PasteMode, representations: [ClipRepresentationInput]) throws -> Int {
         let pb = NSPasteboard.general
         let marker = NSPasteboard.PasteboardType(ClioConstants.internalSourceUTI)
         if mode == .originalFormat, item.contentType == .file, let paths = item.previewMeta.filePaths, !paths.isEmpty {
@@ -136,7 +144,9 @@ public final class PasteExecutor: @unchecked Sendable {
             pb.clearContents()
             guard pb.writeObjects([prepared]) else { throw CocoaError(.fileWriteUnknown) }
         }
-        monitor?.markInternalChangeCount(pb.changeCount)
+        let writtenCount = pb.changeCount
+        monitor?.markInternalChangeCount(writtenCount)
+        return writtenCount
     }
     /// Maccy-verified HID tap Cmd+V injection (reliable across browsers, Electron, terminals & native inputs).
     private static func postCommandV() -> Bool {

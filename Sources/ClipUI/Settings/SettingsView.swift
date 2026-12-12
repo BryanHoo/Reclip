@@ -1287,9 +1287,9 @@ struct SettingsView: View {
             SettingsCard(title: "屏幕共享与录屏隐私", icon: "eye.slash.fill", iconColor: Color(red: 0.49, green: 0.23, blue: 0.93)) {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("录屏与会议共享时自动隐藏悬浮条")
+                        Text("录屏与屏幕共享时尝试隐藏卡片台")
                             .font(.system(size: 13, weight: .medium))
-                        Text("开启后 CleanShot、Zoom、飞书投屏均无法捕获 \(ClioConstants.appName) 窗口")
+                        Text("部分录屏或会议应用仍可能显示卡片台。共享敏感内容前请先确认。")
                             .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
                     }
