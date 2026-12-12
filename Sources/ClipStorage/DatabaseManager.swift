@@ -333,31 +333,15 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
     }
 
     public func fetchHistory(limit: Int = 100, offset: Int = 0, contentType: ContentType? = nil) throws -> [ClipItem] {
+        try searchClips(query: "", contentType: contentType, limit: limit, offset: offset)
+    }
+
+    public func sourceAppNames() throws -> [String] {
         try dbPool.read { db in
-            let rows: [Row]
-            if let contentType {
-                rows = try Row.fetchAll(
-                    db,
-                    sql: """
-                    SELECT * FROM clip_items
-                    WHERE content_type = ?
-                    ORDER BY last_copied_at DESC
-                    LIMIT ? OFFSET ?
-                    """,
-                    arguments: [contentType.rawValue, limit, offset]
-                )
-            } else {
-                rows = try Row.fetchAll(
-                    db,
-                    sql: """
-                    SELECT * FROM clip_items
-                    ORDER BY last_copied_at DESC
-                    LIMIT ? OFFSET ?
-                    """,
-                    arguments: [limit, offset]
-                )
-            }
-            return rows.map(Self.clipItem(from:))
+            try String.fetchAll(db, sql: """
+                SELECT DISTINCT source_app_name FROM clip_items
+                WHERE source_app_name > '' ORDER BY source_app_name COLLATE NOCASE
+                """)
         }
     }
 
@@ -365,63 +349,48 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
         query: String,
         contentType: ContentType? = nil,
         pinboardID: String? = nil,
-        limit: Int = 100
+        sourceApp: String? = nil,
+        limit: Int = 100,
+        offset: Int = 0
     ) throws -> [ClipItem] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty {
-            if let pinboardID {
-                return try fetchItems(inPinboard: pinboardID, contentType: contentType, limit: limit, offset: 0)
-            }
-            return try fetchHistory(limit: limit, offset: 0, contentType: contentType)
-        }
-
         return try dbPool.read { db in
-            var sql: String
+            var sql = "SELECT ci.* FROM clip_items ci"
+            var filters: [String] = []
             var arguments: [DatabaseValueConvertible] = []
-
-            if trimmed.count >= 3 {
-                let escaped = "\"" + trimmed.replacingOccurrences(of: "\"", with: "\"\"") + "\""
-                sql = """
-                SELECT ci.*
-                FROM clip_items ci
-                JOIN clip_items_fts fts ON ci.rowid = fts.rowid
-                """
-                if pinboardID != nil {
-                    sql += " JOIN pinboard_items pi ON pi.item_id = ci.id"
-                }
-                sql += " WHERE clip_items_fts MATCH ?"
-                arguments.append(escaped)
-            } else {
-                let pattern = "%\(trimmed)%"
-                sql = "SELECT ci.* FROM clip_items ci"
-                if pinboardID != nil {
-                    sql += " JOIN pinboard_items pi ON pi.item_id = ci.id"
-                }
-                sql += """
-                 WHERE (
-                    ci.title LIKE ? OR
-                    ci.plain_text LIKE ? OR
-                    ci.ocr_text LIKE ? OR
-                    ci.source_app_name LIKE ?
-                )
-                """
-                arguments.append(contentsOf: [pattern, pattern, pattern, pattern])
-            }
-
             if let pinboardID {
-                sql += " AND pi.pinboard_id = ?"
+                sql += " JOIN pinboard_items pi ON pi.item_id = ci.id"
+                filters.append("pi.pinboard_id = ?")
                 arguments.append(pinboardID)
             }
             if let contentType {
-                sql += " AND ci.content_type = ?"
+                filters.append("ci.content_type = ?")
                 arguments.append(contentType.rawValue)
             }
-
-            sql += " ORDER BY ci.last_copied_at DESC LIMIT ?"
-            arguments.append(limit)
-
-            let rows = try Row.fetchAll(db, sql: sql, arguments: StatementArguments(arguments))
-            return rows.map(Self.clipItem(from:))
+            if let sourceApp {
+                filters.append("ci.source_app_name = ?")
+                arguments.append(sourceApp)
+            }
+            if trimmed.count >= 3 {
+                sql += " JOIN clip_items_fts ON ci.rowid = clip_items_fts.rowid"
+                filters.append("clip_items_fts MATCH ?")
+                arguments.append("\"" + trimmed.replacingOccurrences(of: "\"", with: "\"\"") + "\"")
+            } else if !trimmed.isEmpty {
+                // trigram 不索引短词；LIKE 的通配符也必须按用户输入的字面值匹配。
+                let escaped = trimmed.replacingOccurrences(of: "!", with: "!!")
+                    .replacingOccurrences(of: "%", with: "!%").replacingOccurrences(of: "_", with: "!_")
+                let fields = ["title", "plain_text", "ocr_text", "source_app_name"]
+                filters.append("(" + fields.map { "ci.\($0) LIKE ? ESCAPE '!'" }.joined(separator: " OR ") + ")")
+                for _ in fields { arguments.append("%\(escaped)%") }
+            }
+            if !filters.isEmpty { sql += " WHERE " + filters.joined(separator: " AND ") }
+            // 看板按归档顺序浏览，搜索按复制时间排序。同一时间的条目也要有稳定的分页边界。
+            sql += pinboardID != nil && trimmed.isEmpty
+                ? " ORDER BY pi.sort_order, pi.pinned_at DESC, pi.item_id"
+                : " ORDER BY ci.last_copied_at DESC, ci.rowid"
+            sql += " LIMIT ? OFFSET ?"
+            arguments.append(contentsOf: [limit, offset])
+            return try Row.fetchAll(db, sql: sql, arguments: StatementArguments(arguments)).map(Self.clipItem(from:))
         }
     }
 
@@ -767,15 +736,20 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
     public func pinboardIDs(forItemIDs itemIDs: [String]) throws -> [String: Set<String>] {
         guard !itemIDs.isEmpty else { return [:] }
         return try dbPool.read { db in
-            let placeholders = Array(repeating: "?", count: itemIDs.count).joined(separator: ",")
-            let rows = try Row.fetchAll(
-                db,
-                sql: "SELECT item_id, pinboard_id FROM pinboard_items WHERE item_id IN (\(placeholders))",
-                arguments: StatementArguments(itemIDs)
-            )
             var memberships: [String: Set<String>] = [:]
-            for row in rows {
-                memberships[row["item_id"], default: []].insert(row["pinboard_id"])
+            // 连续翻页和跳到末尾后，已加载的记录可能超过单条 SQL 的参数上限。
+            let batchSize = 900
+            for start in stride(from: 0, to: itemIDs.count, by: batchSize) {
+                let batch = itemIDs[start...].prefix(batchSize)
+                let placeholders = Array(repeating: "?", count: batch.count).joined(separator: ",")
+                let rows = try Row.fetchAll(
+                    db,
+                    sql: "SELECT item_id, pinboard_id FROM pinboard_items WHERE item_id IN (\(placeholders))",
+                    arguments: StatementArguments(batch)
+                )
+                for row in rows {
+                    memberships[row["item_id"], default: []].insert(row["pinboard_id"])
+                }
             }
             return memberships
         }
@@ -787,37 +761,7 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
         limit: Int = 100,
         offset: Int = 0
     ) throws -> [ClipItem] {
-        try dbPool.read { db in
-            let rows: [Row]
-            if let contentType {
-                rows = try Row.fetchAll(
-                    db,
-                    sql: """
-                    SELECT ci.*
-                    FROM clip_items ci
-                    JOIN pinboard_items pi ON pi.item_id = ci.id
-                    WHERE pi.pinboard_id = ? AND ci.content_type = ?
-                    ORDER BY pi.sort_order ASC, pi.pinned_at DESC
-                    LIMIT ? OFFSET ?
-                    """,
-                    arguments: [pinboardID, contentType.rawValue, limit, offset]
-                )
-            } else {
-                rows = try Row.fetchAll(
-                    db,
-                    sql: """
-                    SELECT ci.*
-                    FROM clip_items ci
-                    JOIN pinboard_items pi ON pi.item_id = ci.id
-                    WHERE pi.pinboard_id = ?
-                    ORDER BY pi.sort_order ASC, pi.pinned_at DESC
-                    LIMIT ? OFFSET ?
-                    """,
-                    arguments: [pinboardID, limit, offset]
-                )
-            }
-            return rows.map(Self.clipItem(from:))
-        }
+        try searchClips(query: "", contentType: contentType, pinboardID: pinboardID, limit: limit, offset: offset)
     }
 
     // MARK: - Deduplication Management

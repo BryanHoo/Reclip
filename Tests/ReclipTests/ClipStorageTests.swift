@@ -216,6 +216,19 @@ struct ClipStorageTests {
         #expect(result.item.previewMeta.imageHeight == 640)
     }
 
+    @Test("Short searches treat SQL wildcards and the escape character literally")
+    func literalSearch() throws {
+        let (db, dir) = try makeTempDB()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        for text in ["50%", "a_b", "wow!", "other"] {
+            _ = try db.upsertClip(NewClipPayload(contentHash: text, contentType: .text,
+                title: text, plainText: text, representations: []))
+        }
+        for (query, text) in [("%", "50%"), ("_", "a_b"), ("!", "wow!"), ("_b", "a_b")] {
+            #expect(try db.searchClips(query: query).map(\.title) == [text])
+        }
+    }
+
     @Test("FTS5 trigram search and short-query fallback including OCR text")
     func fts5SearchAndOCR() throws {
         let (db, dir) = try makeTempDB()

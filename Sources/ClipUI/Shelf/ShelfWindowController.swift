@@ -73,8 +73,12 @@ public final class ShelfWindowController: NSObject {
     private var pinboards: [Pinboard] = []
     private var selectedPinboardID: String? = nil
     private var selectedContentType: ContentType? = nil
+    private var selectedSourceApp: String?
     private var searchQuery: String = ""
 
+    private static let pageSize = 40
+    private var hasMore = false
+    private var loadedScope: (String, ContentType?, String?, String?) = ("", nil, nil, nil)
     private var items: [ClipItem] = []
     private var boardIDsByItemID: [String: Set<String>] = [:]
     private var reloadTask: Task<Void, Never>?
@@ -167,6 +171,8 @@ public final class ShelfWindowController: NSObject {
         activeFilterChip.isBordered = false
         activeFilterChip.font = .systemFont(ofSize: 11.5, weight: .semibold)
         activeFilterChip.contentTintColor = .controlAccentColor
+        activeFilterChip.lineBreakMode = .byTruncatingTail
+        activeFilterChip.widthAnchor.constraint(lessThanOrEqualToConstant: 180).isActive = true
         activeFilterChip.target = self
         activeFilterChip.action = #selector(handleClearFilterChip)
         activeFilterChip.translatesAutoresizingMaskIntoConstraints = false
@@ -399,22 +405,38 @@ public final class ShelfWindowController: NSObject {
     // MARK: - More Menu ("•••") & Active Filter Chip
 
     @objc private func handleClearFilterChip() {
+        selectedSourceApp = nil
         setContentTypeFilter(nil)
     }
 
     func setContentTypeFilter(_ type: ContentType?) {
         selectedContentType = type
-        if let type {
-            activeFilterChip.title = "\(type.displayName) ×"
-            activeFilterGlass.isHidden = false
-        } else {
-            activeFilterGlass.isHidden = true
-        }
+        updateFilters()
+    }
+
+    func setSourceAppFilter(_ source: String?) {
+        selectedSourceApp = source
+        updateFilters()
+    }
+
+    private func updateFilters() {
+        let title = [selectedContentType?.displayName, selectedSourceApp].compactMap { $0 }.joined(separator: " · ")
+        activeFilterGlass.isHidden = title.isEmpty
+        activeFilterChip.title = "\(title) ×"
+        activeFilterChip.toolTip = "清除筛选：\(title)"
         selectedIndex = 0
         reloadItems()
     }
 
     private func handleMoreButtonClicked() {
+        Task { [weak self, storage] in
+            let sources = await Task.detached { try? storage.sourceAppNames() }.value
+            guard let self, self.panel.isVisible else { return }
+            self.showMoreMenu(sources: sources)
+        }
+    }
+
+    private func showMoreMenu(sources: [String]?) {
         let menu = NSMenu()
 
         let header = NSMenuItem(title: "按类型筛选", action: nil, keyEquivalent: "")
@@ -441,6 +463,20 @@ public final class ShelfWindowController: NSObject {
 
         menu.addItem(.separator())
 
+        let sourceItem = NSMenuItem(title: "按来源应用筛选", action: nil, keyEquivalent: "")
+        let sourceMenu = NSMenu()
+        for source in [nil] + (sources ?? []).map(Optional.some) {
+            let item = NSMenuItem(title: source ?? "全部应用", action: #selector(handleMenuSource(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = source
+            item.state = source == selectedSourceApp ? .on : .off
+            sourceMenu.addItem(item)
+        }
+        sourceItem.submenu = sourceMenu
+        sourceItem.isEnabled = sources != nil
+        menu.addItem(sourceItem)
+        menu.addItem(.separator())
+
         let paused = isMonitoringPaused?() ?? false
         let pauseItem = NSMenuItem(
             title: paused ? "恢复剪贴板监听" : "暂停剪贴板监听",
@@ -465,6 +501,10 @@ public final class ShelfWindowController: NSObject {
     @objc private func handleMenuFilter(_ sender: NSMenuItem) {
         let raw = sender.representedObject as? String ?? ""
         setContentTypeFilter(raw.isEmpty ? nil : ContentType(rawValue: raw))
+    }
+
+    @objc private func handleMenuSource(_ sender: NSMenuItem) {
+        setSourceAppFilter(sender.representedObject as? String)
     }
 
     @objc private func handleMenuTogglePause() {
@@ -549,6 +589,7 @@ public final class ShelfWindowController: NSObject {
         searchWidthConstraint?.constant = 0
         selectedPinboardID = nil
         selectedContentType = nil
+        selectedSourceApp = nil
         activeFilterGlass.isHidden = true
         isCommandHeld = false
         selectedIndex = selectFirstOnOpen ? 0 : 1
@@ -619,44 +660,98 @@ public final class ShelfWindowController: NSObject {
     }
 
     public func reloadItems(debounce: Bool = false) {
+        loadItems(debounce: debounce)
+    }
+
+    private func loadItems(debounce: Bool = false, append: Bool = false, jumpToEnd: Bool = false) {
         cancelReload()
         guard !hasSearchMarkedText else { return }
         let query = searchQuery
         let type = selectedContentType
         let board = selectedPinboardID
+        let source = selectedSourceApp
+        let scope = (query, type, board, source)
+        let reset = collectionView.isHidden || loadedScope != scope
+        let offset = append ? items.count : 0
+        let boundary = append ? items.last?.id : nil
+        let limit = append || reset ? Self.pageSize : max(Self.pageSize, items.count)
+        let currentBoards = pinboards
         reloadTask = Task { [weak self, storage] in
             if debounce && !query.isEmpty {
                 try? await Task.sleep(for: .milliseconds(100))
             }
             guard !Task.isCancelled else { return }
             let result = await Task.detached(priority: .userInitiated) {
-                let boards = try storage.fetchPinboards()
-                let clips = try storage.searchClips(query: query, contentType: type, pinboardID: board, limit: 200)
+                let boards = append ? currentBoards : try storage.fetchPinboards()
+                // 多读一条判断是否还有下一页，避免每次键入都先统计所有匹配项。
+                // 翻页重读上一页末条。页间若有新增、删除或置顶，不能直接拼接偏移后的结果。
+                let overlap = boundary == nil ? 0 : 1
+                var clips = try storage.searchClips(query: query, contentType: type, pinboardID: board,
+                                                    sourceApp: source, limit: jumpToEnd ? -1 : limit + 1 + overlap,
+                                                    offset: offset - overlap)
+                let shifted = boundary != nil && clips.first?.id != boundary
+                if shifted {
+                    clips = try storage.searchClips(query: query, contentType: type, pinboardID: board,
+                                                    sourceApp: source, limit: offset + limit + 1, offset: 0)
+                } else if overlap > 0 {
+                    clips.removeFirst()
+                }
+                let more = !jumpToEnd && clips.count > (shifted ? offset + limit : limit)
+                if more { clips.removeLast() }
                 let memberships = boards.isEmpty ? [:] : try storage.pinboardIDs(forItemIDs: clips.map(\.id))
-                return (boards, clips, memberships)
+                return (boards, clips, memberships, more, shifted)
             }.result
             // 同步 SQLite 查询可能在取消后才返回，旧结果不能覆盖新输入或触发粘贴。
             guard let self, !Task.isCancelled else { return }
-            self.reloadTask = nil
-            guard case let .success((boards, clips, memberships)) = result else {
+            guard case let .success((boards, clips, memberships, more, shifted)) = result else {
+                self.reloadTask = nil
                 self.pendingPaste = nil
+                if append {
+                    ToastHUD.shared.show(message: "加载更多记录失败", duration: 2)
+                    return
+                }
+                self.hasMore = false
                 self.items = []
                 self.collectionView.reloadData()
                 self.emptyLabel.isHidden = false
                 return
             }
-            if self.collectionView.isHidden || self.pinboards != boards {
+            if shifted { self.pendingPaste = nil }
+            let boardsChanged = self.pinboards != boards
+            if self.collectionView.isHidden || boardsChanged {
                 self.pinboards = boards
                 self.pinboardTabBar.reload(pinboards: boards, selectedPinboardID: board)
             }
-            self.items = clips
-            self.boardIDsByItemID = memberships
-            self.emptyLabel.isHidden = !clips.isEmpty
             let opening = self.collectionView.isHidden
+            self.loadedScope = scope
+            self.hasMore = more
+            if append && !shifted {
+                self.items.append(contentsOf: clips)
+                self.boardIDsByItemID.merge(memberships) { _, new in new }
+                self.resizeList(from: offset)
+            } else {
+                let previous = self.items
+                self.items = clips
+                self.boardIDsByItemID = memberships
+                if reset || boardsChanged {
+                    self.collectionView.reloadData()
+                } else {
+                    // 卡片回调绑定下标。仅在尾部增删，再刷新原范围中内容有变化的位置。
+                    self.resizeList(from: previous.count)
+                    let changed = self.collectionView.indexPathsForVisibleItems().filter {
+                        previous.indices.contains($0.item) && clips.indices.contains($0.item)
+                            && previous[$0.item] != clips[$0.item]
+                    }
+                    if !changed.isEmpty { self.collectionView.reloadItems(at: changed) }
+                }
+            }
+            self.emptyLabel.isHidden = !self.items.isEmpty
             self.collectionView.isHidden = false
-            self.collectionView.reloadData()
-            if !clips.isEmpty {
-                self.selectItem(at: min(self.selectedIndex, clips.count - 1), scrollToVisible: !opening, animated: false)
+            self.reloadTask = nil
+            if jumpToEnd && !self.items.isEmpty {
+                self.selectItem(at: self.items.count - 1, scrollToVisible: true, animated: false, scrollPosition: .right)
+            } else if !append && !clips.isEmpty {
+                self.selectItem(at: min(self.selectedIndex, clips.count - 1), scrollToVisible: reset && !opening, animated: false)
                 if opening {
                     self.scrollView.contentView.scroll(to: .zero)
                     self.scrollView.reflectScrolledClipView(self.scrollView.contentView)
@@ -668,6 +763,24 @@ public final class ShelfWindowController: NSObject {
             }
         }
     }
+
+    private func resizeList(from oldCount: Int) {
+        let count = items.count
+        guard oldCount != count else { return }
+        let range = min(oldCount, count)..<max(oldCount, count)
+        let paths = Set(range.map { IndexPath(item: $0, section: 0) })
+        if count > oldCount {
+            collectionView.insertItems(at: paths)
+        } else {
+            collectionView.deleteItems(at: paths)
+        }
+    }
+
+    private func loadMoreIfNeeded(at index: Int) {
+        guard hasMore, reloadTask == nil, index >= items.count - 6 else { return }
+        loadItems(append: true)
+    }
+
     // MARK: - Keyboard Routing via ShelfKeyRouter
 
     private var isSearchFieldFocused: Bool {
@@ -754,7 +867,9 @@ public final class ShelfWindowController: NSObject {
             return true
 
         case .jumpToEnd:
-            if !items.isEmpty {
+            if hasMore || reloadTask != nil {
+                loadItems(jumpToEnd: true)
+            } else if !items.isEmpty {
                 selectItem(at: items.count - 1, scrollToVisible: true, animated: true, scrollPosition: .right)
             }
             return true
@@ -827,6 +942,7 @@ public final class ShelfWindowController: NSObject {
         guard !items.isEmpty else { return }
         let next = max(0, min(items.count - 1, selectedIndex + delta))
         selectItem(at: next, scrollToVisible: true, animated: true)
+        if delta > 0 { loadMoreIfNeeded(at: next) }
     }
 
     private func selectItem(
@@ -1268,6 +1384,11 @@ extension ShelfWindowController: NSSearchFieldDelegate {
 }
 
 extension ShelfWindowController: NSCollectionViewDataSource, NSCollectionViewDelegate {
+    public func collectionView(_ collectionView: NSCollectionView, willDisplay item: NSCollectionViewItem,
+                               forRepresentedObjectAt indexPath: IndexPath) {
+        loadMoreIfNeeded(at: indexPath.item)
+    }
+
     public func collectionView(_ collectionView: NSCollectionView, numberOfItemsInSection section: Int) -> Int {
         items.count
     }

@@ -168,6 +168,10 @@ enum SchemaMigrations {
                 """)
         }
 
+        migrator.registerMigration("v4_source_filter") { db in
+            try db.execute(sql: "CREATE INDEX idx_clip_items_source_time ON clip_items(source_app_name, last_copied_at DESC)")
+        }
+
         return migrator
     }
 }

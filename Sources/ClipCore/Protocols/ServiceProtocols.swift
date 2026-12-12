@@ -49,7 +49,8 @@ public protocol ClipStorageProtocol: Sendable {
     func upsertClip(_ payload: NewClipPayload, policy: DeduplicationPolicy) throws -> UpsertResult
     func fetchHistory(limit: Int, offset: Int, contentType: ContentType?) throws -> [ClipItem]
     func fetchItem(id: String) throws -> ClipItem?
-    func searchClips(query: String, contentType: ContentType?, pinboardID: String?, limit: Int) throws -> [ClipItem]
+    func searchClips(query: String, contentType: ContentType?, pinboardID: String?, sourceApp: String?, limit: Int, offset: Int) throws -> [ClipItem]
+    func sourceAppNames() throws -> [String]
     func fetchRepresentations(forItemID itemID: String) throws -> [ClipRepresentation]
     func loadRepresentationData(_ representation: ClipRepresentation) throws -> Data?
     func thumbnailURL(for relativePath: String) -> URL
