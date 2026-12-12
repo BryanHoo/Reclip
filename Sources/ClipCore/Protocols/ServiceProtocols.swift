@@ -69,6 +69,7 @@ public protocol ClipStorageProtocol: Sendable {
     func reorderPinboards(orderedIDs: [String]) throws
     func deletePinboard(id: String) throws
     func addItem(_ itemID: String, toPinboard pinboardID: String) throws
+    func moveItem(_ itemID: String, fromPinboard source: String, toPinboard target: String) throws
     func removeItem(_ itemID: String, fromPinboard pinboardID: String) throws
     func pinboardIDs(forItemID itemID: String) throws -> Set<String>
     func pinboardIDs(forItemIDs itemIDs: [String]) throws -> [String: Set<String>]

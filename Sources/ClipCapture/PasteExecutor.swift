@@ -71,16 +71,15 @@ public final class PasteExecutor: @unchecked Sendable {
     @MainActor
     private func finishPaste(simulatePaste: Bool, writtenCount: Int, targetApplication: NSRunningApplication?,
                              completion: (@MainActor (PasteResult) -> Void)?) {
-        // Release app activation immediately so the target app regains keyboard focus cleanly
+        // 加载期间若用户已切到第三个应用，不再抢回焦点或发送粘贴事件。
         if NSApplication.shared.isActive {
             NSApplication.shared.deactivate()
-        }
-        if let targetApplication,
-           targetApplication.bundleIdentifier != Bundle.main.bundleIdentifier {
-            targetApplication.activate(options: [])
+            if let targetApplication, targetApplication.bundleIdentifier != Bundle.main.bundleIdentifier {
+                targetApplication.activate(options: [])
+            }
         }
 
-        guard simulatePaste else {
+        guard simulatePaste, let targetApplication else {
             completion?(.copiedOnly)
             return
         }
@@ -92,19 +91,23 @@ public final class PasteExecutor: @unchecked Sendable {
 
         let delayMs = max(30, min(pasteDelayMilliseconds, 250))
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delayMs)) {
-            let front = NSWorkspace.shared.frontmostApplication ?? targetApplication
+            // Finder 焦点检查也可能耗时，在发送快捷键前再确认实际前台进程。
+            let allowed = Self.allowsPaste(in: targetApplication)
             let result = Self.delayedPaste(on: .general, writtenCount: writtenCount,
-                                           allowPaste: Self.allowsPaste(in: front), post: Self.postCommandV)
+                                           targetPID: targetApplication.processIdentifier,
+                                           frontPID: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+                                           allowPaste: allowed, post: Self.postCommandV)
             completion?(result)
         }
     }
 
     @MainActor
-    static func delayedPaste(on board: NSPasteboard, writtenCount: Int, allowPaste: Bool = true,
+    static func delayedPaste(on board: NSPasteboard, writtenCount: Int, targetPID: pid_t?,
+                             frontPID: pid_t?, allowPaste: Bool = true,
                              post: () -> Bool) -> PasteResult {
         // 等待目标应用恢复焦点期间可能发生新的复制，不能把新内容发送给原目标。
         guard board.changeCount == writtenCount else { return .failed("剪贴板已变化，已取消直贴") }
-        guard allowPaste else { return .copiedOnly }
+        guard allowPaste, let targetPID, targetPID > 0, frontPID == targetPID else { return .copiedOnly }
         return post() ? .pasted : .failed("CGEvent 模拟粘贴失败")
     }
 

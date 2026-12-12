@@ -38,6 +38,50 @@ struct ClipStorageTests {
         return out as Data
     }
 
+    @Test("Moving a card keeps the source on failure and handles existing membership")
+    func movePinboardItem() throws {
+        let (db, dir) = try makeTempDB()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let item = try db.upsertClip(NewClipPayload(
+            contentHash: "card", contentType: .text, title: "card", plainText: "card",
+            representations: [.init(uti: "public.utf8-plain-text", data: Data("card".utf8))]
+        )).item
+        let source = try db.createPinboard(name: "A")
+        let target = try db.createPinboard(name: "B")
+        try db.addItem(item.id, toPinboard: source.id)
+        #expect(throws: (any Error).self) {
+            try db.moveItem(item.id, fromPinboard: source.id, toPinboard: "missing")
+        }
+        #expect(try db.pinboardIDs(forItemID: item.id) == [source.id])
+        try db.moveItem(item.id, fromPinboard: source.id, toPinboard: target.id)
+        #expect(try db.pinboardIDs(forItemID: item.id) == [target.id])
+        try db.addItem(item.id, toPinboard: source.id)
+        try db.moveItem(item.id, fromPinboard: source.id, toPinboard: target.id)
+        #expect(try db.pinboardIDs(forItemID: item.id) == [target.id])
+    }
+
+    @Test("Plain edits replace stale paste formats and preserve unmodified rich text")
+    func editRichText() throws {
+        let (db, dir) = try makeTempDB()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let item = try db.upsertClip(NewClipPayload(
+            contentHash: "rich", contentType: .rtf, title: "old", plainText: "old",
+            representations: [
+                .init(uti: "public.utf8-plain-text", data: Data("old".utf8)),
+                .init(uti: "public.rtf", data: Data("{\\rtf1 old}".utf8)),
+                .init(uti: "public.html", data: Data("<b>old</b>".utf8))
+            ]
+        )).item
+        try db.updatePlainText(itemID: item.id, newText: "old")
+        #expect(try db.fetchRepresentations(forItemID: item.id).count == 3)
+        try db.updatePlainText(itemID: item.id, newText: "new")
+        let updated = try #require(try db.fetchItem(id: item.id))
+        #expect(updated.contentType == .text)
+        let reps = try PasteExecutor.prepareRepresentations(item: updated, mode: .originalFormat, storage: db)
+        #expect(reps.map(\.uti) == ["public.utf8-plain-text"])
+        #expect(reps.first?.data == Data("new".utf8))
+    }
+
     @Test("Paste preparation rejects missing image payloads before touching the pasteboard")
     func missingPastePayload() throws {
         let (db, dir) = try makeTempDB()

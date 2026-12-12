@@ -13,7 +13,8 @@ struct ClipCaptureTests {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
         let desktop = PasteExecutor.allowsFinderPaste(role: "AXGroup", subrole: nil, windowSubrole: nil)
-        let result = PasteExecutor.delayedPaste(on: board, writtenCount: board.changeCount, allowPaste: desktop) {
+        let result = PasteExecutor.delayedPaste(on: board, writtenCount: board.changeCount,
+                                                targetPID: 1, frontPID: 1, allowPaste: desktop) {
             Issue.record("不应向桌面发送粘贴快捷键")
             return true
         }
@@ -25,18 +26,26 @@ struct ClipCaptureTests {
     }
 
     @MainActor
-    @Test("Delayed paste never posts Cmd+V after another copy")
+    @Test("Delayed paste requires both the original clipboard and the intended frontmost app")
     func delayedPaste() {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
         board.clearContents()
         board.setString("selected", forType: .string)
         let written = board.changeCount
-        let unchanged = PasteExecutor.delayedPaste(on: board, writtenCount: written) { true }
+        let unchanged = PasteExecutor.delayedPaste(on: board, writtenCount: written, targetPID: 1, frontPID: 1) { true }
         #expect(unchanged == .pasted)
+        let mismatches: [(pid_t?, pid_t?)] = [(1, 2), (1, nil), (nil, 1), (nil, nil)]
+        for (target, front) in mismatches {
+            let skipped = PasteExecutor.delayedPaste(on: board, writtenCount: written, targetPID: target, frontPID: front) {
+                Issue.record("无法确认目标应用时不应直贴")
+                return true
+            }
+            #expect(skipped == .copiedOnly)
+        }
         board.clearContents()
         board.setString("new", forType: .string)
-        let result = PasteExecutor.delayedPaste(on: board, writtenCount: written) {
+        let result = PasteExecutor.delayedPaste(on: board, writtenCount: written, targetPID: 1, frontPID: 1) {
             Issue.record("剪贴板改变后仍发送了粘贴快捷键")
             return true
         }
@@ -120,6 +129,13 @@ struct ClipCaptureTests {
         #expect(try db.fetchHistory().map(\.plainText) == ["public"])
     }
 
+    private final class DeferredText: NSObject, NSPasteboardItemDataProvider {
+        func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
+            #expect(Thread.isMainThread)
+            item.setString("mixed", forType: type)
+        }
+    }
+
     @MainActor
     @Test("Capture settings filter file copies and mixed formats without losing plain text")
     func captureSettings() async throws {
@@ -153,13 +169,16 @@ struct ClipCaptureTests {
         try await Task.sleep(for: .milliseconds(600))
         #expect(try db.fetchHistory().isEmpty)
 
+        let provider = DeferredText()
         for (index, text) in ["mixed", "html", "rtf"].enumerated() {
             board.clearContents()
             if index == 0 {
-                board.setString(text, forType: .string)
-                board.setData(Data([1]), forType: .png)
-            }
-            if index < 2 {
+                let mixed = NSPasteboardItem()
+                mixed.setData(Data([1]), forType: .png)
+                mixed.setString("<b>\(text)</b>", forType: .html)
+                try #require(mixed.setDataProvider(provider, forTypes: [.string]))
+                try #require(board.writeObjects([mixed]))
+            } else if index == 1 {
                 board.setString("<b>\(text)</b>", forType: .html)
             } else {
                 board.setData(Data("{\\rtf1 rtf}".utf8), forType: .rtf)

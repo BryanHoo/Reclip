@@ -305,15 +305,12 @@ public final class ShelfWindowController: NSObject {
             if let currentBoardID = self.selectedPinboardID,
                currentBoardID != targetBoardID,
                !isCopyModifier {
-                // Dragging from one pinboard to another moves the card cleanly (hold Option to copy)
-                try? self.storage.addItem(itemID, toPinboard: targetBoardID)
-                try? self.storage.removeItem(itemID, fromPinboard: currentBoardID)
-                ToastHUD.shared.show(message: "已移动到「\(boardName)」", duration: 1.5)
-                self.reloadItems()
+                self.moveItem(itemID, from: currentBoardID, to: targetBoardID, name: boardName)
             } else {
-                try? self.storage.addItem(itemID, toPinboard: targetBoardID)
-                ToastHUD.shared.show(message: "已归档到「\(boardName)」", duration: 1.5)
-                self.reloadItems()
+                self.changeHistory { storage in
+                    try storage.addItem(itemID, toPinboard: targetBoardID)
+                    return "已归档到「\(boardName)」"
+                }
             }
         }
     }
@@ -505,10 +502,8 @@ public final class ShelfWindowController: NSObject {
     }
 
     public func show() {
-        if let front = NSWorkspace.shared.frontmostApplication,
-           front.bundleIdentifier != Bundle.main.bundleIdentifier {
-            previousFrontmostApp = front
-        }
+        let front = NSWorkspace.shared.frontmostApplication
+        previousFrontmostApp = front?.bundleIdentifier == Bundle.main.bundleIdentifier ? nil : front
 
         prepareForOpen()
         let screen = targetScreen()
@@ -1084,10 +1079,14 @@ public final class ShelfWindowController: NSObject {
     @objc private func ctxMoveToPinboard(_ sender: NSMenuItem) {
         guard let payload = sender.representedObject as? (String, String, String, String) else { return }
         let (itemID, fromBoardID, toBoardID, targetName) = payload
-        try? storage.addItem(itemID, toPinboard: toBoardID)
-        try? storage.removeItem(itemID, fromPinboard: fromBoardID)
-        reloadItems()
-        ToastHUD.shared.show(message: "已移动到「\(targetName)」", duration: 1.5)
+        moveItem(itemID, from: fromBoardID, to: toBoardID, name: targetName)
+    }
+
+    private func moveItem(_ itemID: String, from source: String, to target: String, name: String) {
+        changeHistory { storage in
+            try storage.moveItem(itemID, fromPinboard: source, toPinboard: target)
+            return "已移动到「\(name)」"
+        }
     }
 
     @objc private func ctxCopyOCRText(_ sender: NSMenuItem) {
@@ -1167,6 +1166,7 @@ public final class ShelfWindowController: NSObject {
 
         let alert = NSAlert()
         alert.messageText = "编辑纯文本内容"
+        alert.informativeText = "修改后仅保留纯文本，原有格式将被移除。"
         alert.addButton(withTitle: "保存")
         alert.addButton(withTitle: "取消")
 
@@ -1176,14 +1176,15 @@ public final class ShelfWindowController: NSObject {
 
         let textView = NSTextView(frame: scroll.bounds)
         textView.font = .systemFont(ofSize: 13)
-        textView.string = item.plainText ?? item.title
+        let originalText = item.plainText ?? item.title
+        textView.string = originalText
         textView.isRichText = false
         scroll.documentView = textView
 
         alert.accessoryView = scroll
         alert.window.initialFirstResponder = textView
 
-        if alert.runModal() == .alertFirstButtonReturn {
+        if alert.runModal() == .alertFirstButtonReturn, textView.string != originalText {
             changeHistory { [text = textView.string] storage in
                 try storage.updatePlainText(itemID: item.id, newText: text)
                 return "已更新文本内容"

@@ -45,6 +45,7 @@ jobs:
       - name: Test and build Reclip
         run: |
           ./scripts/run-tests.sh
+          swift test
           ./scripts/bundle-app.sh --release
           # 以应用包声明的版本为准，避免发布标签与安装后的版本不一致。
           version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' build/Reclip.app/Contents/Info.plist)"

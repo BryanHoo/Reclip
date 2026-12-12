@@ -573,13 +573,15 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
         try dbPool.write { db in
             guard let row = try Row.fetchOne(
                 db,
-                sql: "SELECT content_type, preview_meta_json FROM clip_items WHERE id = ?",
+                sql: "SELECT content_type, plain_text, preview_meta_json FROM clip_items WHERE id = ?",
                 arguments: [itemID]
             ) else {
                 return
             }
-            let typeRaw: String = row["content_type"]
-            let contentType = ContentType(rawValue: typeRaw) ?? .text
+            // 未改动时保留原格式；实际编辑后富文本不再有与新内容匹配的格式数据。
+            let original = ContentType(rawValue: row["content_type"]) ?? .text
+            guard original != .image, original != .file, (row["plain_text"] as String?) != newText else { return }
+            let contentType: ContentType = original == .rtf || original == .html ? .text : original
             var meta = PreviewMetadata.fromJSONString(row["preview_meta_json"])
             meta.charCount = newText.count
             meta.lineCount = newText.components(separatedBy: .newlines).count
@@ -608,15 +610,15 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
             try db.execute(
                 sql: """
                 UPDATE clip_items
-                SET plain_text = ?, title = ?, preview_meta_json = ?, byte_size = ?, content_hash = ?, dedup_key = ?
+                SET content_type = ?, plain_text = ?, title = ?, preview_meta_json = ?, byte_size = ?, content_hash = ?, dedup_key = ?
                 WHERE id = ?
                 """,
-                arguments: [newText, newTitle, meta.toJSONString(), newSize, newExactHash, newDedupKey, itemID]
+                arguments: [contentType.rawValue, newText, meta.customTitle ?? newTitle, meta.toJSONString(), newSize, newExactHash, newDedupKey, itemID]
             )
 
-            // Replace plain-text representation
+            // 目标应用可能优先读取旧 RTF、HTML 或 URL，必须在同一事务内替换所有表示。
             try db.execute(
-                sql: "DELETE FROM clip_representations WHERE item_id = ? AND uti = 'public.utf8-plain-text'",
+                sql: "DELETE FROM clip_representations WHERE item_id = ?",
                 arguments: [itemID]
             )
             try db.execute(
@@ -718,7 +720,21 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
     }
 
     public func addItem(_ itemID: String, toPinboard pinboardID: String) throws {
+        try addItem(itemID, toPinboard: pinboardID, movingFrom: nil)
+    }
+
+    public func moveItem(_ itemID: String, fromPinboard source: String, toPinboard target: String) throws {
+        guard source != target else { return }
+        try addItem(itemID, toPinboard: target, movingFrom: source)
+    }
+
+    private func addItem(_ itemID: String, toPinboard pinboardID: String, movingFrom source: String?) throws {
         try dbPool.write { db in
+            // 目标已归档时保留其排序；若目标已删除，外键错误会回滚原看板的移除。
+            if let source {
+                try db.execute(sql: "DELETE FROM pinboard_items WHERE pinboard_id = ? AND item_id = ?",
+                               arguments: [source, itemID])
+            }
             let maxOrder = try Int.fetchOne(
                 db,
                 sql: "SELECT COALESCE(MAX(sort_order), -1) FROM pinboard_items WHERE pinboard_id = ?",
@@ -726,8 +742,9 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
             ) ?? -1
             try db.execute(
                 sql: """
-                INSERT OR IGNORE INTO pinboard_items (pinboard_id, item_id, sort_order, pinned_at)
+                INSERT INTO pinboard_items (pinboard_id, item_id, sort_order, pinned_at)
                 VALUES (?, ?, ?, ?)
+                ON CONFLICT(pinboard_id, item_id) DO NOTHING
                 """,
                 arguments: [pinboardID, itemID, maxOrder + 1, Date().timeIntervalSince1970]
             )

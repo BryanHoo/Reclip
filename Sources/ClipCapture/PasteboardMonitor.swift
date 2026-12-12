@@ -177,13 +177,19 @@ public final class PasteboardMonitor: @unchecked Sendable {
             return
         }
 
-        // Capture representations from pasteboard
+        // 延迟提供的格式会同步回调 AppKit。只在版本变化后到主线程读取，避免后台触发回调。
+        DispatchQueue.main.async { [weak self] in
+            self?.capture(currentCount: currentCount, generation: generation, rawTypes: rawTypes,
+                          settings: settings, bundleID: bundleID, appName: appName)
+        }
+    }
+
+    @MainActor
+    private func capture(currentCount: Int, generation: Int, rawTypes: [String], settings: ClioSettings,
+                         bundleID: String?, appName: String?) {
+        let pb = pasteboard
+        guard state.withLock({ $0.generation == generation }), pb.changeCount == currentCount else { return }
         var representations: [ClipRepresentationInput] = []
-        var plainText: String?
-        var hasRTF = false
-        var hasHTML = false
-        var primaryImageData: Data?
-        var primaryImageFormat: String?
         var fileURLs: [URL] = []
 
         // Extract file URLs via readObjects when present
@@ -198,39 +204,40 @@ public final class PasteboardMonitor: @unchecked Sendable {
             let uti = allowedType.rawValue
             let image = ClipboardImage.formats.first { $0.uti == uti }
             if !settings.captureImages && image != nil { continue }
-            if !settings.preserveRichText && (uti == "public.rtf" || uti == "public.html") { continue }
+            if !settings.preserveRichText && (uti == "public.rtf" || uti == "public.html")
+                && representations.first?.uti == "public.utf8-plain-text" { continue }
             guard let data = pb.data(forType: allowedType), !data.isEmpty else { continue }
             guard data.count <= ClioConstants.maxSingleRepresentationBytes else { continue }
 
             representations.append(ClipRepresentationInput(uti: uti, data: data))
-
-            switch uti {
-            case "public.utf8-plain-text":
-                plainText = String(data: data, encoding: .utf8)
-            case "public.rtf":
-                hasRTF = true
-            case "public.html":
-                hasHTML = true
-            default:
-                if let image, primaryImageData == nil {
-                    primaryImageData = data
-                    primaryImageFormat = image.name
-                }
-            }
         }
 
-        if plainText == nil {
-            plainText = pb.string(forType: .string)
+        let fallback = rawTypes.contains("public.utf8-plain-text") ? nil : pb.string(forType: .string)
+        // 读取大图时剪贴板可能已变化，丢弃跨版本的快照。
+        guard pb.changeCount == currentCount else { return }
+        let timestamp = Date().timeIntervalSince1970
+        ingestQueue.async { [weak self, representations, fileURLs] in
+            guard let self, self.state.withLock({ $0.generation == generation }) else { return }
+            self.ingest(snapshot: representations, fallback: fallback, preserveRichText: settings.preserveRichText,
+                        fileURLs: fileURLs, bundleID: bundleID, appName: appName, timestamp: timestamp)
         }
+    }
+
+    private func ingest(snapshot: [ClipRepresentationInput], fallback: String?, preserveRichText: Bool,
+                        fileURLs: [URL], bundleID: String?, appName: String?, timestamp: TimeInterval) {
+        var representations = snapshot
+        let rtf = snapshot.first { $0.uti == "public.rtf" }?.data
+        let html = snapshot.first { $0.uti == "public.html" }?.data
+        var plainText = snapshot.first { $0.uti == "public.utf8-plain-text" }
+            .flatMap { String(data: $0.data, encoding: .utf8) } ?? fallback
         // 仅提供富文本的应用也应保留可粘贴的文字。解析 HTML 时不加载外部资源。
-        if !settings.preserveRichText && plainText == nil {
-            if rawTypes.contains("public.rtf"), let data = pb.data(forType: .rtf),
-               data.count <= ClioConstants.maxSingleRepresentationBytes {
-                plainText = NSAttributedString(rtf: data, documentAttributes: nil)?.string
+        if !preserveRichText {
+            representations.removeAll { $0.uti == "public.rtf" || $0.uti == "public.html" }
+            if plainText == nil, let rtf {
+                plainText = NSAttributedString(rtf: rtf, documentAttributes: nil)?.string
             }
-            if plainText == nil, rawTypes.contains("public.html"), let data = pb.data(forType: .html),
-               data.count <= ClioConstants.maxSingleRepresentationBytes,
-               let doc = try? XMLDocument(data: data, options: [.documentTidyHTML, .nodeLoadExternalEntitiesNever]) {
+            if plainText == nil, let html,
+               let doc = try? XMLDocument(data: html, options: [.documentTidyHTML, .nodeLoadExternalEntitiesNever]) {
                 plainText = try? doc.nodes(forXPath: "//text()[not(ancestor::head or ancestor::script or ancestor::style)]")
                     .compactMap(\.stringValue).joined(separator: " ")
             }
@@ -250,56 +257,17 @@ public final class PasteboardMonitor: @unchecked Sendable {
             }
         }
 
-        // 读取大图时剪贴板可能已变化，丢弃跨版本的快照。
-        guard !representations.isEmpty, pb.changeCount == currentCount,
-              state.withLock({ $0.generation == generation }) else { return }
-
-        let capturedRepresentations = representations
-        let capturedPlainText = plainText
-        let capturedHasRTF = hasRTF
-        let capturedHasHTML = hasHTML
-        let capturedImageData = primaryImageData
-        let capturedImageFormat = primaryImageFormat
-        let capturedFileURLs = fileURLs
-        let capturedTimestamp = Date().timeIntervalSince1970
-
-        ingestQueue.async { [weak self] in
-            guard let self else { return }
-            self.ingest(
-                representations: capturedRepresentations,
-                plainText: capturedPlainText,
-                hasRTF: capturedHasRTF,
-                hasHTML: capturedHasHTML,
-                imageData: capturedImageData,
-                imageFormat: capturedImageFormat,
-                fileURLs: capturedFileURLs,
-                bundleID: bundleID,
-                appName: appName,
-                timestamp: capturedTimestamp
-            )
-        }
-    }
-
-    private func ingest(
-        representations: [ClipRepresentationInput],
-        plainText: String?,
-        hasRTF: Bool,
-        hasHTML: Bool,
-        imageData: Data?,
-        imageFormat: String?,
-        fileURLs: [URL],
-        bundleID: String?,
-        appName: String?,
-        timestamp: TimeInterval
-    ) {
+        guard !representations.isEmpty else { return }
+        let image = ClipboardImage.formats.first { format in snapshot.contains { $0.uti == format.uti } }
+        let imageData = snapshot.first { $0.uti == image?.uti }?.data
         let accentHex = AppIconColorExtractor.shared.dominantAccentHex(forBundleID: bundleID)
 
         let classification = ContentClassifier.classify(
             plainText: plainText,
-            hasRTF: hasRTF,
-            hasHTML: hasHTML,
+            hasRTF: preserveRichText && rtf != nil,
+            hasHTML: preserveRichText && html != nil,
             hasImage: imageData != nil,
-            imageFormat: imageFormat,
+            imageFormat: image?.name,
             fileURLs: fileURLs,
             sourceAccentHex: accentHex
         )
