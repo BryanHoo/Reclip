@@ -1133,14 +1133,15 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
         if item.contentType == .image,
            policy.deduplicateImagesByPixels,
            meta.imagePixelHash == nil {
+            let placeholders = ClipboardImage.utis.map { _ in "?" }.joined(separator: ",")
             if let repRow = try? Row.fetchOne(
                 db,
                 sql: """
                     SELECT inline_data, blob_hash FROM clip_representations
-                    WHERE item_id = ? AND uti IN ('public.png', 'public.tiff', 'public.jpeg')
+                    WHERE item_id = ? AND uti IN (\(placeholders))
                     ORDER BY id ASC LIMIT 1
                     """,
-                arguments: [item.id]
+                arguments: StatementArguments([item.id] + ClipboardImage.utis)
             ) {
                 let inlineData: Data? = repRow["inline_data"]
                 let blobHash: String? = repRow["blob_hash"]

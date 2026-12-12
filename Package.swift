@@ -85,7 +85,8 @@ let package = Package(
                 "ClipCore",
                 "ClipStorage",
                 "ClipCapture",
-                "ClipEnrichment"
+                "ClipEnrichment",
+                "ClipUI"
             ],
             path: "Tests/ReclipTests"
         )

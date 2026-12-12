@@ -67,10 +67,6 @@ private final class CheckerboardView: NSView {
 public final class ClipCardViewItem: NSCollectionViewItem {
     public static let identifier = NSUserInterfaceItemIdentifier("ClipCardViewItem")
 
-    private static let imageFileExtensions: Set<String> = [
-        "png", "jpg", "jpeg", "webp", "gif", "heic", "tiff", "tif", "bmp"
-    ]
-
     private static let cardSurfaceColor = NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             ? NSColor(srgbRed: 0.141, green: 0.141, blue: 0.149, alpha: 1.0) // #242426
@@ -228,6 +224,8 @@ public final class ClipCardViewItem: NSCollectionViewItem {
         typeLabel.translatesAutoresizingMaskIntoConstraints = false
 
         timeLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        timeLabel.lineBreakMode = .byTruncatingTail
+        timeLabel.maximumNumberOfLines = 1
         timeLabel.textColor = NSColor.white.withAlphaComponent(0.84)
         timeLabel.translatesAutoresizingMaskIntoConstraints = false
 
@@ -794,7 +792,13 @@ public final class ClipCardViewItem: NSCollectionViewItem {
             timeLabel.isHidden = false
             appIconBadge.isHidden = false
 
-            timeLabel.stringValue = Self.relativeTimeString(from: item.lastCopiedAt)
+            let time = Self.relativeTimeString(from: item.lastCopiedAt)
+            if let source = item.sourceAppName, !source.isEmpty {
+                timeLabel.stringValue = "\(time) · \(source)"
+            } else {
+                timeLabel.stringValue = time
+            }
+            timeLabel.toolTip = timeLabel.stringValue
             let liveHex = AppIconColorExtractor.shared.dominantAccentHex(forBundleID: item.sourceBundleID)
             let headerColor = Self.color(fromHex: liveHex ?? meta.sourceAccentHex) ?? NSColor(srgbRed: 0.478, green: 0.478, blue: 0.502, alpha: 1.0)
             headerView.layer?.backgroundColor = headerColor.cgColor
@@ -883,7 +887,7 @@ public final class ClipCardViewItem: NSCollectionViewItem {
 
             if paths.count == 1,
                let singlePath = paths.first,
-               Self.isImageFilePath(singlePath) {
+               ClipboardImage.isImageFile(singlePath) {
                 fileImagePreviewView.isHidden = false
                 let url = URL(fileURLWithPath: singlePath)
                 let fileName = url.lastPathComponent
@@ -939,11 +943,6 @@ public final class ClipCardViewItem: NSCollectionViewItem {
 
     // MARK: - Image & Typography Helpers
 
-    private static func isImageFilePath(_ path: String) -> Bool {
-        let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
-        return imageFileExtensions.contains(ext)
-    }
-
     private func loadThumbnail(url: URL?, fallbackID: String? = nil, storage: any ClipStorageProtocol,
                                display: @escaping @MainActor (NSImage) -> Void) {
         if let url, let image = Self.thumbnailCache.object(forKey: url as NSURL) {
@@ -974,7 +973,7 @@ public final class ClipCardViewItem: NSCollectionViewItem {
            let image = thumbnailFromSource(source) { return image }
         guard !Task.isCancelled, let itemID,
               let reps = try? storage.fetchRepresentations(forItemID: itemID) else { return nil }
-        for uti in ["public.png", "public.jpeg", "public.tiff"] {
+        for uti in ClipboardImage.utis {
             guard !Task.isCancelled else { return nil }
             if let rep = reps.first(where: { $0.uti == uti }),
                let data = try? storage.loadRepresentationData(rep),

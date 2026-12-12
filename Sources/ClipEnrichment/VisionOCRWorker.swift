@@ -21,7 +21,7 @@ public final class VisionOCRWorker: OCRServiceProtocol, @unchecked Sendable {
         queue.async { [weak self] in
             guard let self, self.settingsStore.current.enableOCR,
                   let reps = try? self.storage.fetchRepresentations(forItemID: itemID),
-                  let image = reps.first(where: { ["public.png", "public.tiff", "public.jpeg"].contains($0.uti) }),
+                  let image = reps.first(where: { ClipboardImage.utis.contains($0.uti) }),
                   let imageData = try? self.storage.loadRepresentationData(image),
                   let recognized = Self.recognizeText(from: imageData),
                   !recognized.isEmpty, self.settingsStore.current.enableOCR else {

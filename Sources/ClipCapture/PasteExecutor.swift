@@ -92,16 +92,45 @@ public final class PasteExecutor: @unchecked Sendable {
 
         let delayMs = max(30, min(pasteDelayMilliseconds, 250))
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delayMs)) {
-            let result = Self.delayedPaste(on: .general, writtenCount: writtenCount, post: Self.postCommandV)
+            let front = NSWorkspace.shared.frontmostApplication ?? targetApplication
+            let result = Self.delayedPaste(on: .general, writtenCount: writtenCount,
+                                           allowPaste: Self.allowsPaste(in: front), post: Self.postCommandV)
             completion?(result)
         }
     }
 
     @MainActor
-    static func delayedPaste(on board: NSPasteboard, writtenCount: Int, post: () -> Bool) -> PasteResult {
+    static func delayedPaste(on board: NSPasteboard, writtenCount: Int, allowPaste: Bool = true,
+                             post: () -> Bool) -> PasteResult {
         // 等待目标应用恢复焦点期间可能发生新的复制，不能把新内容发送给原目标。
         guard board.changeCount == writtenCount else { return .failed("剪贴板已变化，已取消直贴") }
+        guard allowPaste else { return .copiedOnly }
         return post() ? .pasted : .failed("CGEvent 模拟粘贴失败")
+    }
+
+    private static func allowsPaste(in app: NSRunningApplication?) -> Bool {
+        guard let app, app.bundleIdentifier == "com.apple.finder" else { return true }
+        func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
+            var value: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(element, key as CFString, &value) == .success else { return nil }
+            return value
+        }
+        func child(_ element: AXUIElement, _ key: String) -> AXUIElement? {
+            guard let value = attribute(element, key), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+            return (value as! AXUIElement)
+        }
+        // 桌面也属于 Finder。只看焦点元素所属的窗口，不能把后台文件夹误判为目标窗口。
+        let finder = AXUIElementCreateApplication(app.processIdentifier)
+        guard let focus = child(finder, kAXFocusedUIElementAttribute) else { return false }
+        let window = child(focus, kAXWindowAttribute)
+        return allowsFinderPaste(role: attribute(focus, kAXRoleAttribute) as? String,
+                                 subrole: attribute(focus, kAXSubroleAttribute) as? String,
+                                 windowSubrole: window.flatMap { attribute($0, kAXSubroleAttribute) as? String })
+    }
+
+    static func allowsFinderPaste(role: String?, subrole: String?, windowSubrole: String?) -> Bool {
+        role == kAXTextFieldRole || role == kAXTextAreaRole || role == kAXComboBoxRole
+            || subrole == kAXSearchFieldSubrole || windowSubrole == kAXStandardWindowSubrole
     }
 
     static func prepareRepresentations(item: ClipItem, mode: PasteMode,

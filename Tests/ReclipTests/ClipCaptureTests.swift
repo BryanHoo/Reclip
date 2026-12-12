@@ -8,6 +8,23 @@ import Testing
 @Suite("ClipCapture Privacy & Classification Tests")
 struct ClipCaptureTests {
     @MainActor
+    @Test("Finder desktop copies only; folders, rename and search fields still allow paste")
+    func finderPaste() {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let desktop = PasteExecutor.allowsFinderPaste(role: "AXGroup", subrole: nil, windowSubrole: nil)
+        let result = PasteExecutor.delayedPaste(on: board, writtenCount: board.changeCount, allowPaste: desktop) {
+            Issue.record("不应向桌面发送粘贴快捷键")
+            return true
+        }
+        #expect(result == .copiedOnly)
+        #expect(!PasteExecutor.allowsFinderPaste(role: nil, subrole: nil, windowSubrole: nil))
+        #expect(PasteExecutor.allowsFinderPaste(role: "AXTextField", subrole: nil, windowSubrole: nil))
+        #expect(PasteExecutor.allowsFinderPaste(role: nil, subrole: "AXSearchField", windowSubrole: nil))
+        #expect(PasteExecutor.allowsFinderPaste(role: "AXOutline", subrole: nil, windowSubrole: "AXStandardWindow"))
+    }
+
+    @MainActor
     @Test("Delayed paste never posts Cmd+V after another copy")
     func delayedPaste() {
         let board = NSPasteboard.withUniqueName()
@@ -132,6 +149,7 @@ struct ClipCaptureTests {
         try await Task.sleep(for: .milliseconds(600))
         board.clearContents()
         board.setData(Data([1]), forType: .png)
+        board.setData(Data([1]), forType: .init("com.compuserve.gif"))
         try await Task.sleep(for: .milliseconds(600))
         #expect(try db.fetchHistory().isEmpty)
 
@@ -154,6 +172,35 @@ struct ClipCaptureTests {
             #expect(item.plainText == text)
             #expect(try db.fetchRepresentations(forItemID: item.id).map(\.uti) == ["public.utf8-plain-text"])
         }
+
+        store.update { $0.captureImages = true }
+        let gif = try #require(Data(base64Encoded: "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="))
+        let mixed = NSPasteboardItem()
+        mixed.setData(gif, forType: .init("com.compuserve.gif"))
+        mixed.setString("https://example.org/photo", forType: .string)
+        board.clearContents()
+        board.writeObjects([mixed])
+        for _ in 0..<40 {
+            if try db.fetchHistory().count > 3 { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let captured = try #require(try db.fetchHistory().first)
+        #expect(captured.contentType == .image)
+        #expect(captured.previewMeta.imageFormat == "GIF")
+        let reps = try PasteExecutor.prepareRepresentations(item: captured, mode: .originalFormat, storage: db)
+        #expect(reps.first { $0.uti == "com.compuserve.gif" }?.data == gif)
+    }
+
+    @Test("Image copies with URLs or filenames remain images; documents and files keep their types")
+    func compositeImages() {
+        let web = ContentClassifier.classify(plainText: "https://example.org/photo", hasHTML: true, hasImage: true)
+        #expect(web.contentType == .image)
+        #expect(web.previewMeta.linkURL == nil)
+        #expect(ContentClassifier.classify(plainText: "Photo 1.HEIC", hasImage: true).contentType == .image)
+        #expect(ContentClassifier.classify(plainText: "Report", hasRTF: true, hasImage: true).contentType == .rtf)
+        #expect(ContentClassifier.classify(plainText: "Article", hasHTML: true, hasImage: true).contentType == .html)
+        let file = URL(fileURLWithPath: "/tmp/photo.webp")
+        #expect(ContentClassifier.classify(plainText: nil, hasImage: true, fileURLs: [file]).contentType == .file)
     }
 
     @Test("ContentClassifier recognizes color, link, code, file, image, and plain text")

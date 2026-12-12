@@ -36,7 +36,7 @@ public final class ShelfWindowController: NSObject {
     public var defaultPasteAction: DefaultPasteAction = .originalFormat
     public var selectFirstOnOpen = false
 
-    private let panel: ShelfPanel
+    let panel: ShelfPanel
     private let shelfGlass = GlassSurfaceView(variant: .shelfClear, cornerRadius: 24)
     private let toolbarGlassHost = GlassContainerHost(spacing: 8)
     private let topBarView = NSView()
@@ -405,7 +405,7 @@ public final class ShelfWindowController: NSObject {
         setContentTypeFilter(nil)
     }
 
-    private func setContentTypeFilter(_ type: ContentType?) {
+    func setContentTypeFilter(_ type: ContentType?) {
         selectedContentType = type
         if let type {
             activeFilterChip.title = "\(type.displayName) ×"
@@ -510,11 +510,7 @@ public final class ShelfWindowController: NSObject {
             previousFrontmostApp = front
         }
 
-        isCommandHeld = false
-        selectedIndex = selectFirstOnOpen ? 0 : 1
-        collectionView.isHidden = true
-        emptyLabel.isHidden = true
-        reloadItems()
+        prepareForOpen()
         let screen = targetScreen()
         let finalFrame = NSRect(
             x: screen.frame.minX + floatingInset,
@@ -545,6 +541,25 @@ public final class ShelfWindowController: NSObject {
         }
 
         installMonitors()
+    }
+
+    func prepareForOpen() {
+        // 在首次查询前一次性重置视图，避免旧输入法组合文本阻止加载、旧筛选影响快捷粘贴。
+        searchField.abortEditing()
+        searchField.stringValue = ""
+        searchQuery = ""
+        isSearchExpanded = false
+        searchPillGlass.isHidden = true
+        searchPillGlass.alphaValue = 0
+        searchWidthConstraint?.constant = 0
+        selectedPinboardID = nil
+        selectedContentType = nil
+        activeFilterGlass.isHidden = true
+        isCommandHeld = false
+        selectedIndex = selectFirstOnOpen ? 0 : 1
+        collectionView.isHidden = true
+        emptyLabel.isHidden = true
+        reloadItems()
     }
 
     public func hide(restoreFocus: Bool = true) {
@@ -778,7 +793,7 @@ public final class ShelfWindowController: NSObject {
         }
     }
 
-    private func switchPinboard(delta: Int) {
+    func switchPinboard(delta: Int) {
         let allIDs: [String?] = [nil] + pinboards.map { Optional($0.id) }
         guard let currentIdx = allIDs.firstIndex(where: { $0 == selectedPinboardID }) else { return }
         let nextIdx = (currentIdx + delta + allIDs.count) % allIDs.count
@@ -1268,11 +1283,10 @@ extension ShelfWindowController: NSCollectionViewDataSource, NSCollectionViewDel
         let idx = indexPath.item
         if idx < items.count {
             let item = items[idx]
-            let ids = boardIDsByItemID[item.id] ?? []
-            let itemPinboardColorHex = pinboards.first { board in
-                if let selectedPinboardID { return board.id == selectedPinboardID }
-                return ids.contains(board.id)
-            }?.colorHex
+            // 只有看板视图使用看板色，历史中的收藏仍显示来源和时间。
+            let itemPinboardColorHex = selectedPinboardID.flatMap { id in
+                pinboards.first { $0.id == id }?.colorHex
+            }
             cell.configure(
                 with: item,
                 index: idx,

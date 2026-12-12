@@ -93,12 +93,10 @@ public final class QuickLookController: NSObject, @preconcurrency QLPreviewPanel
         // 2. Image: materialize full resolution representation
         if item.contentType == .image {
             if let reps = try? storage.fetchRepresentations(forItemID: item.id) {
-                let orderedUTIs = ["public.png", "public.jpeg", "public.tiff"]
-                for targetUTI in orderedUTIs {
-                    if let rep = reps.first(where: { $0.uti == targetUTI }),
+                for format in ClipboardImage.formats {
+                    if let rep = reps.first(where: { $0.uti == format.uti }),
                        let data = try? storage.loadRepresentationData(rep) {
-                        let ext = targetUTI == "public.jpeg" ? "jpg" : (targetUTI == "public.tiff" ? "tiff" : "png")
-                        let fileURL = tempDir.appendingPathComponent("\(name).\(ext)")
+                        let fileURL = tempDir.appendingPathComponent("\(name).\(format.ext)")
                         if (try? data.write(to: fileURL, options: .atomic)) != nil {
                             return (fileURL, true)
                         }

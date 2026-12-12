@@ -10,9 +10,7 @@ public final class PasteboardMonitor: @unchecked Sendable {
         NSPasteboard.PasteboardType("public.utf8-plain-text"),
         NSPasteboard.PasteboardType("public.rtf"),
         NSPasteboard.PasteboardType("public.html"),
-        NSPasteboard.PasteboardType("public.png"),
-        NSPasteboard.PasteboardType("public.tiff"),
-        NSPasteboard.PasteboardType("public.jpeg"),
+    ] + ClipboardImage.utis.map { NSPasteboard.PasteboardType($0) } + [
         NSPasteboard.PasteboardType("public.file-url"),
         NSPasteboard.PasteboardType("public.url")
     ]
@@ -198,7 +196,8 @@ public final class PasteboardMonitor: @unchecked Sendable {
         for allowedType in Self.allowedUTIs {
             guard rawTypes.contains(allowedType.rawValue) else { continue }
             let uti = allowedType.rawValue
-            if !settings.captureImages && ["public.png", "public.tiff", "public.jpeg"].contains(uti) { continue }
+            let image = ClipboardImage.formats.first { $0.uti == uti }
+            if !settings.captureImages && image != nil { continue }
             if !settings.preserveRichText && (uti == "public.rtf" || uti == "public.html") { continue }
             guard let data = pb.data(forType: allowedType), !data.isEmpty else { continue }
             guard data.count <= ClioConstants.maxSingleRepresentationBytes else { continue }
@@ -212,23 +211,11 @@ public final class PasteboardMonitor: @unchecked Sendable {
                 hasRTF = true
             case "public.html":
                 hasHTML = true
-            case "public.png":
-                if primaryImageData == nil {
-                    primaryImageData = data
-                    primaryImageFormat = "PNG"
-                }
-            case "public.jpeg":
-                if primaryImageData == nil {
-                    primaryImageData = data
-                    primaryImageFormat = "JPEG"
-                }
-            case "public.tiff":
-                if primaryImageData == nil {
-                    primaryImageData = data
-                    primaryImageFormat = "TIFF"
-                }
             default:
-                break
+                if let image, primaryImageData == nil {
+                    primaryImageData = data
+                    primaryImageFormat = image.name
+                }
             }
         }
 

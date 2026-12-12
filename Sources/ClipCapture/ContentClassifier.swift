@@ -48,14 +48,15 @@ public enum ContentClassifier {
             )
         }
 
-        // 2. Pure image (no meaningful text)
+        // 浏览器和聊天工具会附带网址或文件名；文档附带的渲染预览不能抢占正文。
         let trimmed = plainText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if hasImage && trimmed.isEmpty {
+        if hasImage && (trimmed.isEmpty || (!hasRTF && !trimmed.contains(where: \.isNewline)
+            && (parseWebURL(trimmed) != nil || ClipboardImage.isImageFile(trimmed)))) {
             meta.imageFormat = imageFormat ?? "PNG"
             return ClassificationResult(
                 contentType: .image,
                 title: "图片 (\(meta.imageFormat ?? "PNG"))",
-                plainText: nil,
+                plainText: trimmed.isEmpty ? nil : plainText,
                 previewMeta: meta
             )
         }
@@ -123,17 +124,6 @@ public enum ContentClassifier {
                 contentType: .text,
                 title: makeTitle(from: trimmed),
                 plainText: text,
-                previewMeta: meta
-            )
-        }
-
-        // Fallback if image was present alongside empty text
-        if hasImage {
-            meta.imageFormat = imageFormat ?? "PNG"
-            return ClassificationResult(
-                contentType: .image,
-                title: "图片",
-                plainText: nil,
                 previewMeta: meta
             )
         }
