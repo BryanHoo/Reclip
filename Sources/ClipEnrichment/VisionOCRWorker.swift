@@ -6,22 +6,25 @@ import Vision
 
 public final class VisionOCRWorker: OCRServiceProtocol, @unchecked Sendable {
     private let storage: any ClipStorageProtocol
+    private let settingsStore: SettingsStore
     private let queue = DispatchQueue(label: "com.clio.enrichment.ocr", qos: .utility, autoreleaseFrequency: .workItem)
     public var onOCRCompleted: (@Sendable (String, String) -> Void)?
 
-    public init(storage: any ClipStorageProtocol) {
+    public init(storage: any ClipStorageProtocol, settingsStore: SettingsStore = SettingsStore()) {
         self.storage = storage
+        self.settingsStore = settingsStore
     }
 
     public func enqueueOCR(forItemID itemID: String) {
-        // 串行队列仅保留 ID，执行时再读取原图；排队期间已删除的记录直接跳过。
+        guard settingsStore.current.enableOCR else { return }
+        // 串行队列仅保留 ID，排队期间关闭 OCR 或删除记录时，跳过原图读取。
         queue.async { [weak self] in
-            guard let self,
+            guard let self, self.settingsStore.current.enableOCR,
                   let reps = try? self.storage.fetchRepresentations(forItemID: itemID),
                   let image = reps.first(where: { ["public.png", "public.tiff", "public.jpeg"].contains($0.uti) }),
                   let imageData = try? self.storage.loadRepresentationData(image),
                   let recognized = Self.recognizeText(from: imageData),
-                  !recognized.isEmpty else {
+                  !recognized.isEmpty, self.settingsStore.current.enableOCR else {
                 return
             }
             do {

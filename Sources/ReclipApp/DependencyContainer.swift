@@ -32,18 +32,15 @@ final class DependencyContainer {
 
         self.storage = try DatabaseManager()
         self.privacyGuard = PrivacyGuard(ignoredBundleIDs: initialSettings.ignoredBundleIDs)
-        self.ocrWorker = VisionOCRWorker(storage: storage)
-        self.linkWorker = LinkMetadataWorker(storage: storage)
+        self.ocrWorker = VisionOCRWorker(storage: storage, settingsStore: settingsStore)
+        self.linkWorker = LinkMetadataWorker(storage: storage, settingsStore: settingsStore)
 
-        let storeRef = self.settingsStore
         self.monitor = PasteboardMonitor(
             storage: storage,
             privacyGuard: privacyGuard,
             ocrService: ocrWorker,
             linkService: linkWorker,
-            deduplicationPolicyProvider: {
-                storeRef.current.deduplicationPolicy
-            }
+            settingsStore: settingsStore
         )
 
         self.pasteExecutor = PasteExecutor(
@@ -59,6 +56,8 @@ final class DependencyContainer {
         )
         self.shelfController.setHideFromScreenCapture(initialSettings.hideFromScreenCapture)
         self.shelfController.showPasteFlipAnimation = initialSettings.showPasteFlipAnimation
+        self.shelfController.defaultPasteAction = initialSettings.defaultPasteAction
+        self.shelfController.selectFirstOnOpen = initialSettings.selectFirstOnOpen
 
         let shelf = self.shelfController
         self.settingsWindowController = SettingsWindowController(
@@ -128,6 +127,8 @@ final class DependencyContainer {
             Task { @MainActor in
                 shelf?.setHideFromScreenCapture(updated.hideFromScreenCapture)
                 shelf?.showPasteFlipAnimation = updated.showPasteFlipAnimation
+                shelf?.defaultPasteAction = updated.defaultPasteAction
+                shelf?.selectFirstOnOpen = updated.selectFirstOnOpen
                 guard let self else { return }
                 self.statusBarController.setVisible(self.settingsStore.current.showMenuBarIcon)
                 if self.activeDeduplicationPolicy != newDedupPolicy {

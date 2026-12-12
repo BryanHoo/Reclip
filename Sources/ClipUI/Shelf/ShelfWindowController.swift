@@ -33,6 +33,8 @@ public final class ShelfWindowController: NSObject {
     public var onTogglePause: (() -> Void)?
     public var isMonitoringPaused: (() -> Bool)?
     public var showPasteFlipAnimation = true
+    public var defaultPasteAction: DefaultPasteAction = .originalFormat
+    public var selectFirstOnOpen = false
 
     private let panel: ShelfPanel
     private let shelfGlass = GlassSurfaceView(variant: .shelfClear, cornerRadius: 24)
@@ -509,7 +511,7 @@ public final class ShelfWindowController: NSObject {
         }
 
         isCommandHeld = false
-        selectedIndex = 1
+        selectedIndex = selectFirstOnOpen ? 0 : 1
         collectionView.isHidden = true
         emptyLabel.isHidden = true
         reloadItems()
@@ -652,7 +654,7 @@ public final class ShelfWindowController: NSObject {
             }
             if let paste = self.pendingPaste {
                 self.pendingPaste = nil
-                self.pasteItem(at: paste.index ?? self.selectedIndex, mode: paste.mode, simulatePaste: paste.simulate)
+                self.performCardAction(at: paste.index ?? self.selectedIndex, mode: paste.mode, simulatePaste: paste.simulate)
             }
         }
     }
@@ -752,7 +754,7 @@ public final class ShelfWindowController: NSObject {
                 pendingPaste = (nil, mode, simulatePaste)
                 return true
             }
-            pasteItem(at: selectedIndex, mode: mode, simulatePaste: simulatePaste)
+            performCardAction(at: selectedIndex, mode: mode, simulatePaste: simulatePaste)
             return true
 
         case .pasteAtIndex(let index, let mode):
@@ -760,7 +762,7 @@ public final class ShelfWindowController: NSObject {
                 pendingPaste = (index, mode, true)
                 return true
             }
-            pasteItem(at: index, mode: mode, simulatePaste: true)
+            performCardAction(at: index, mode: mode, simulatePaste: true)
             return true
 
         case .switchPinboard(let delta):
@@ -848,6 +850,16 @@ public final class ShelfWindowController: NSObject {
         isCommandHeld = false
         panel.alphaValue = 0
         panel.orderOut(nil)
+    }
+
+    // 回车、数字快捷键和双击使用默认动作；Shift 纯文本、复制和右键菜单仍按明确指令执行。
+    private func performCardAction(at index: Int, mode: PasteMode, simulatePaste: Bool) {
+        guard items.indices.contains(index) else { return }
+        if simulatePaste && mode == .originalFormat {
+            pasteItem(at: index, mode: defaultPasteAction.mode(for: items[index]), simulatePaste: defaultPasteAction != .copyOnly)
+        } else {
+            pasteItem(at: index, mode: mode, simulatePaste: simulatePaste)
+        }
     }
 
     private func pasteItem(at index: Int, mode: PasteMode, simulatePaste: Bool) {
@@ -1269,7 +1281,7 @@ extension ShelfWindowController: NSCollectionViewDataSource, NSCollectionViewDel
                 showShortcutHint: isCommandHeld
             )
             cell.onDoubleClick = { [weak self] in
-                self?.pasteItem(at: idx, mode: .originalFormat, simulatePaste: true)
+                self?.performCardAction(at: idx, mode: .originalFormat, simulatePaste: true)
             }
             cell.onContextMenu = { [weak self] _ in
                 self?.makeContextMenu(for: idx)

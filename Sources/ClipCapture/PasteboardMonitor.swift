@@ -24,7 +24,7 @@ public final class PasteboardMonitor: @unchecked Sendable {
     public let privacyGuard: PrivacyGuard
     private let ocrService: (any OCRServiceProtocol)?
     private let linkService: (any LinkMetadataServiceProtocol)?
-    private let deduplicationPolicyProvider: @Sendable () -> DeduplicationPolicy
+    private let settingsProvider: @Sendable () -> ClioSettings
 
     private let pollQueue = DispatchQueue(label: "com.clio.pasteboard.poll", qos: .utility)
     private let ingestQueue = DispatchQueue(label: "com.clio.pasteboard.ingest", qos: .utility, autoreleaseFrequency: .workItem)
@@ -49,6 +49,7 @@ public final class PasteboardMonitor: @unchecked Sendable {
         privacyGuard: PrivacyGuard = PrivacyGuard(),
         ocrService: (any OCRServiceProtocol)? = nil,
         linkService: (any LinkMetadataServiceProtocol)? = nil,
+        settingsStore: SettingsStore? = nil,
         deduplicationPolicyProvider: @escaping @Sendable () -> DeduplicationPolicy = { .default }
     ) {
         self.storage = storage
@@ -56,7 +57,9 @@ public final class PasteboardMonitor: @unchecked Sendable {
         self.privacyGuard = privacyGuard
         self.ocrService = ocrService
         self.linkService = linkService
-        self.deduplicationPolicyProvider = deduplicationPolicyProvider
+        self.settingsProvider = {
+            settingsStore?.current ?? ClioSettings(deduplicationPolicy: deduplicationPolicyProvider())
+        }
         self.state = OSAllocatedUnfairLock(
             initialState: MonitorState(lastChangeCount: pasteboard.changeCount)
         )
@@ -170,6 +173,12 @@ public final class PasteboardMonitor: @unchecked Sendable {
             return
         }
 
+        // Finder 还会提供文件名和路径文本；关闭文件记录时必须跳过整次复制。
+        let settings = settingsProvider()
+        if !settings.captureFiles && (rawTypes.contains("public.file-url") || rawTypes.contains(Self.promisedUTI)) {
+            return
+        }
+
         // Capture representations from pasteboard
         var representations: [ClipRepresentationInput] = []
         var plainText: String?
@@ -188,10 +197,12 @@ public final class PasteboardMonitor: @unchecked Sendable {
 
         for allowedType in Self.allowedUTIs {
             guard rawTypes.contains(allowedType.rawValue) else { continue }
+            let uti = allowedType.rawValue
+            if !settings.captureImages && ["public.png", "public.tiff", "public.jpeg"].contains(uti) { continue }
+            if !settings.preserveRichText && (uti == "public.rtf" || uti == "public.html") { continue }
             guard let data = pb.data(forType: allowedType), !data.isEmpty else { continue }
             guard data.count <= ClioConstants.maxSingleRepresentationBytes else { continue }
 
-            let uti = allowedType.rawValue
             representations.append(ClipRepresentationInput(uti: uti, data: data))
 
             switch uti {
@@ -221,11 +232,25 @@ public final class PasteboardMonitor: @unchecked Sendable {
             }
         }
 
-        // Fallback plainText from string(forType: .string) if UTF-8 wasn't directly populated
-        if plainText == nil, let str = pb.string(forType: .string), !str.isEmpty {
-            plainText = str
-            if let data = str.data(using: .utf8),
-               !representations.contains(where: { $0.uti == "public.utf8-plain-text" }) {
+        if plainText == nil {
+            plainText = pb.string(forType: .string)
+        }
+        // 仅提供富文本的应用也应保留可粘贴的文字。解析 HTML 时不加载外部资源。
+        if !settings.preserveRichText && plainText == nil {
+            if rawTypes.contains("public.rtf"), let data = pb.data(forType: .rtf),
+               data.count <= ClioConstants.maxSingleRepresentationBytes {
+                plainText = NSAttributedString(rtf: data, documentAttributes: nil)?.string
+            }
+            if plainText == nil, rawTypes.contains("public.html"), let data = pb.data(forType: .html),
+               data.count <= ClioConstants.maxSingleRepresentationBytes,
+               let doc = try? XMLDocument(data: data, options: [.documentTidyHTML, .nodeLoadExternalEntitiesNever]) {
+                plainText = try? doc.nodes(forXPath: "//text()[not(ancestor::head or ancestor::script or ancestor::style)]")
+                    .compactMap(\.stringValue).joined(separator: " ")
+            }
+        }
+        if let str = plainText, !str.isEmpty {
+            if !representations.contains(where: { $0.uti == "public.utf8-plain-text" }),
+               let data = str.data(using: .utf8), data.count <= ClioConstants.maxSingleRepresentationBytes {
                 representations.append(ClipRepresentationInput(uti: "public.utf8-plain-text", data: data))
             }
         }
@@ -292,7 +317,7 @@ public final class PasteboardMonitor: @unchecked Sendable {
             sourceAccentHex: accentHex
         )
 
-        let policy = deduplicationPolicyProvider()
+        let policy = settingsProvider().deduplicationPolicy
         let previewMeta = classification.previewMeta
 
         let contentHash = computeContentHash(

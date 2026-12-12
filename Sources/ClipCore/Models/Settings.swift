@@ -137,10 +137,30 @@ public struct HotKeyCombo: Codable, Sendable, Equatable {
     }
 }
 
+public enum DefaultPasteAction: String, Codable, Sendable {
+    case originalFormat, plainText, copyOnly
+
+    public func mode(for item: ClipItem) -> PasteMode {
+        // 图片和文件没有可替代原件的文本；不能把标题或路径当作默认粘贴内容。
+        guard self == .plainText, item.contentType != .image, item.contentType != .file,
+              item.plainText != nil else { return .originalFormat }
+        return .plainText
+    }
+}
+
 public struct ClioSettings: Codable, Sendable, Equatable {
     public var ignoredBundleIDs: Set<String>
     public var retentionPolicy: RetentionPolicy
     public var deduplicationPolicy: DeduplicationPolicy
+    public var enableOCR: Bool
+    public var captureImages: Bool
+    public var captureFiles: Bool
+    public var preserveRichText: Bool
+    public var blockLocalLinkPreviews: Bool
+    public var defaultPasteAction: DefaultPasteAction
+    public var selectFirstOnOpen: Bool
+    public var fetchLinkFavicons: Bool
+    public var fetchLinkThumbnails: Bool
     public var moveToTopOnPaste: Bool
     public var showPasteFlipAnimation: Bool
     public var pasteDelayMilliseconds: Int
@@ -164,6 +184,15 @@ public struct ClioSettings: Codable, Sendable, Equatable {
         ignoredBundleIDs: Set<String> = ClioSettings.defaultIgnoredBundleIDs,
         retentionPolicy: RetentionPolicy = .default,
         deduplicationPolicy: DeduplicationPolicy = .default,
+        enableOCR: Bool = true,
+        captureImages: Bool = true,
+        captureFiles: Bool = true,
+        preserveRichText: Bool = true,
+        blockLocalLinkPreviews: Bool = true,
+        defaultPasteAction: DefaultPasteAction = .originalFormat,
+        selectFirstOnOpen: Bool = false,
+        fetchLinkFavicons: Bool = true,
+        fetchLinkThumbnails: Bool = true,
         moveToTopOnPaste: Bool = true,
         showPasteFlipAnimation: Bool = true,
         pasteDelayMilliseconds: Int = 70,
@@ -174,6 +203,15 @@ public struct ClioSettings: Codable, Sendable, Equatable {
         self.ignoredBundleIDs = ignoredBundleIDs
         self.retentionPolicy = retentionPolicy
         self.deduplicationPolicy = deduplicationPolicy
+        self.enableOCR = enableOCR
+        self.captureImages = captureImages
+        self.captureFiles = captureFiles
+        self.preserveRichText = preserveRichText
+        self.blockLocalLinkPreviews = blockLocalLinkPreviews
+        self.defaultPasteAction = defaultPasteAction
+        self.selectFirstOnOpen = selectFirstOnOpen
+        self.fetchLinkFavicons = fetchLinkFavicons
+        self.fetchLinkThumbnails = fetchLinkThumbnails
         self.moveToTopOnPaste = moveToTopOnPaste
         self.showPasteFlipAnimation = showPasteFlipAnimation
         self.pasteDelayMilliseconds = pasteDelayMilliseconds
@@ -187,6 +225,15 @@ public struct ClioSettings: Codable, Sendable, Equatable {
         self.ignoredBundleIDs = try c.decodeIfPresent(Set<String>.self, forKey: .ignoredBundleIDs) ?? Self.defaultIgnoredBundleIDs
         self.retentionPolicy = try c.decodeIfPresent(RetentionPolicy.self, forKey: .retentionPolicy) ?? .default
         self.deduplicationPolicy = try c.decodeIfPresent(DeduplicationPolicy.self, forKey: .deduplicationPolicy) ?? .default
+        self.enableOCR = try c.decodeIfPresent(Bool.self, forKey: .enableOCR) ?? true
+        self.captureImages = try c.decodeIfPresent(Bool.self, forKey: .captureImages) ?? true
+        self.captureFiles = try c.decodeIfPresent(Bool.self, forKey: .captureFiles) ?? true
+        self.preserveRichText = try c.decodeIfPresent(Bool.self, forKey: .preserveRichText) ?? true
+        self.blockLocalLinkPreviews = try c.decodeIfPresent(Bool.self, forKey: .blockLocalLinkPreviews) ?? true
+        self.defaultPasteAction = try c.decodeIfPresent(DefaultPasteAction.self, forKey: .defaultPasteAction) ?? .originalFormat
+        self.selectFirstOnOpen = try c.decodeIfPresent(Bool.self, forKey: .selectFirstOnOpen) ?? false
+        self.fetchLinkFavicons = try c.decodeIfPresent(Bool.self, forKey: .fetchLinkFavicons) ?? true
+        self.fetchLinkThumbnails = try c.decodeIfPresent(Bool.self, forKey: .fetchLinkThumbnails) ?? true
         self.moveToTopOnPaste = try c.decodeIfPresent(Bool.self, forKey: .moveToTopOnPaste) ?? true
         self.showPasteFlipAnimation = try c.decodeIfPresent(Bool.self, forKey: .showPasteFlipAnimation) ?? true
         self.pasteDelayMilliseconds = try c.decodeIfPresent(Int.self, forKey: .pasteDelayMilliseconds) ?? 70

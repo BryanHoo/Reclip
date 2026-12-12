@@ -16,21 +16,28 @@ public struct ParsedHTMLMetadata: Sendable, Equatable {
 
 public final class LinkMetadataWorker: LinkMetadataServiceProtocol, @unchecked Sendable {
     private let storage: any ClipStorageProtocol
+    private let settingsStore: SettingsStore
+    private let policy: LinkPreviewPolicy
     private let session: URLSession
     public var onMetadataUpdated: (@Sendable (String) -> Void)?
 
-    public init(storage: any ClipStorageProtocol) {
+    public init(storage: any ClipStorageProtocol, settingsStore: SettingsStore = SettingsStore()) {
         self.storage = storage
+        self.settingsStore = settingsStore
+        self.policy = LinkPreviewPolicy(settingsStore: settingsStore)
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 6
         config.timeoutIntervalForResource = 8
         config.httpAdditionalHeaders = [
             "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) \(ClioConstants.appName)/1.0"
         ]
-        self.session = URLSession(configuration: config)
+        self.session = URLSession(configuration: config, delegate: policy, delegateQueue: nil)
     }
 
     public func enqueueLinkMetadata(for item: ClipItem, url: URL) {
+        // 两种资源共用一次网页请求；都关闭时也不单独请求网页标题。
+        let settings = settingsStore.current
+        guard settings.fetchLinkFavicons || settings.fetchLinkThumbnails else { return }
         let itemID = item.id
         let existingMeta = item.previewMeta
 
@@ -41,6 +48,7 @@ public final class LinkMetadataWorker: LinkMetadataServiceProtocol, @unchecked S
     }
 
     private func fetchAndPersist(itemID: String, url: URL, existingMeta: PreviewMetadata) async {
+        guard policy.allows(url) else { return }
         do {
             var request = URLRequest(url: url)
             request.httpMethod = "GET"
@@ -48,7 +56,7 @@ public final class LinkMetadataWorker: LinkMetadataServiceProtocol, @unchecked S
 
             let (data, response) = try await session.data(for: request)
             guard let http = response as? HTTPURLResponse,
-                  (200...399).contains(http.statusCode),
+                  (200...299).contains(http.statusCode),
                   !data.isEmpty else {
                 return
             }
@@ -69,25 +77,29 @@ public final class LinkMetadataWorker: LinkMetadataServiceProtocol, @unchecked S
             // 等网络请求全部结束后再一并落盘，避免未关联的缩略图被回收。
             var thumbnail: Data?
             var favicon: Data?
-            if let ogURL = parsed.ogImageURL,
+            if settingsStore.current.fetchLinkThumbnails,
+               let ogURL = parsed.ogImageURL,
                let imgData = await downloadSmallData(from: ogURL, maxBytes: 2 * 1024 * 1024),
                let thumb = ThumbnailGenerator.generateThumbnail(from: imgData, maxPixelSize: 480) {
                 thumbnail = thumb.jpegData
             }
 
-            // Fetch Favicon if available
-            if let favURL = parsed.faviconURL,
+            if settingsStore.current.fetchLinkFavicons,
+               let favURL = parsed.faviconURL,
                let favData = await downloadSmallData(from: favURL, maxBytes: 256 * 1024),
                let thumb = ThumbnailGenerator.generateThumbnail(from: favData, maxPixelSize: 64) {
                 favicon = thumb.jpegData
             }
 
+            // 下载期间开关可能已变化，关闭的资源不再写入历史。
+            let settings = settingsStore.current
+            guard settings.fetchLinkFavicons || settings.fetchLinkThumbnails else { return }
             try storage.updateLinkMetadata(
                 itemID: itemID,
                 title: parsed.title,
                 previewMeta: updatedMeta,
-                thumbnail: thumbnail,
-                favicon: favicon
+                thumbnail: settings.fetchLinkThumbnails ? thumbnail : nil,
+                favicon: settings.fetchLinkFavicons ? favicon : nil
             )
             onMetadataUpdated?(itemID)
         } catch {
@@ -96,6 +108,7 @@ public final class LinkMetadataWorker: LinkMetadataServiceProtocol, @unchecked S
     }
 
     private func downloadSmallData(from url: URL, maxBytes: Int) async -> Data? {
+        guard policy.allows(url) else { return nil }
         do {
             let (data, response) = try await session.data(from: url)
             guard let http = response as? HTTPURLResponse,

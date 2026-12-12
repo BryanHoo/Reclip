@@ -80,6 +80,59 @@ struct ClipCaptureTests {
         #expect(try db.fetchHistory().map(\.plainText) == ["public"])
     }
 
+    @MainActor
+    @Test("Capture settings filter file copies and mixed formats without losing plain text")
+    func captureSettings() async throws {
+        let suite = "ReclipTests.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        let board = NSPasteboard.withUniqueName()
+        defer {
+            board.releaseGlobally()
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let db = try DatabaseManager(baseDirectory: dir)
+        let store = SettingsStore(defaults: defaults)
+        let monitor = PasteboardMonitor(storage: db, pasteboard: board,
+            privacyGuard: PrivacyGuard(ignoredBundleIDs: []), settingsStore: store)
+        monitor.start()
+        defer { monitor.stop() }
+        store.update {
+            $0.captureFiles = false
+            $0.captureImages = false
+            $0.preserveRichText = false
+        }
+        board.clearContents()
+        board.setString("file:///tmp/private", forType: .fileURL)
+        board.setString("/tmp/private", forType: .string)
+        try await Task.sleep(for: .milliseconds(600))
+        board.clearContents()
+        board.setData(Data([1]), forType: .png)
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(try db.fetchHistory().isEmpty)
+
+        for (index, text) in ["mixed", "html", "rtf"].enumerated() {
+            board.clearContents()
+            if index == 0 {
+                board.setString(text, forType: .string)
+                board.setData(Data([1]), forType: .png)
+            }
+            if index < 2 {
+                board.setString("<b>\(text)</b>", forType: .html)
+            } else {
+                board.setData(Data("{\\rtf1 rtf}".utf8), forType: .rtf)
+            }
+            for _ in 0..<40 {
+                if try db.fetchHistory().count > index { break }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            let item = try #require(try db.fetchHistory().first)
+            #expect(item.plainText == text)
+            #expect(try db.fetchRepresentations(forItemID: item.id).map(\.uti) == ["public.utf8-plain-text"])
+        }
+    }
+
     @Test("ContentClassifier recognizes color, link, code, file, image, and plain text")
     func contentClassification() {
         let hexColor = ContentClassifier.classify(plainText: "#FF5733")

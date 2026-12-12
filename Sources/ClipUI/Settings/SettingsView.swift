@@ -16,6 +16,15 @@ final class SettingsViewModel: ObservableObject {
 
     @Published var maxItemCount: Int // 0 = unlimited
     @Published var maxAgeDays: Int   // 0 = forever
+    @Published var enableOCR: Bool
+    @Published var captureImages: Bool
+    @Published var captureFiles: Bool
+    @Published var preserveRichText: Bool
+    @Published var blockLocalLinkPreviews: Bool
+    @Published var defaultPasteAction: DefaultPasteAction
+    @Published var selectFirstOnOpen: Bool
+    @Published var fetchLinkFavicons: Bool
+    @Published var fetchLinkThumbnails: Bool
     @Published var moveToTopOnPaste: Bool
     @Published var showPasteFlipAnimation: Bool
     @Published var pasteDelayMs: Double
@@ -64,6 +73,15 @@ final class SettingsViewModel: ObservableObject {
         let s = settingsStore.current
         self.maxItemCount = s.retentionPolicy.maxItemCount ?? 0
         self.maxAgeDays = s.retentionPolicy.maxAgeDays ?? 0
+        self.enableOCR = s.enableOCR
+        self.captureImages = s.captureImages
+        self.captureFiles = s.captureFiles
+        self.preserveRichText = s.preserveRichText
+        self.blockLocalLinkPreviews = s.blockLocalLinkPreviews
+        self.defaultPasteAction = s.defaultPasteAction
+        self.selectFirstOnOpen = s.selectFirstOnOpen
+        self.fetchLinkFavicons = s.fetchLinkFavicons
+        self.fetchLinkThumbnails = s.fetchLinkThumbnails
         self.moveToTopOnPaste = s.moveToTopOnPaste
         self.showPasteFlipAnimation = s.showPasteFlipAnimation
         self.pasteDelayMs = Double(s.pasteDelayMilliseconds)
@@ -89,8 +107,18 @@ final class SettingsViewModel: ObservableObject {
         let showFlip = showPasteFlipAnimation
         let delay = Int(pasteDelayMs.rounded())
         let showIcon = showMenuBarIcon
-        settingsStore.update { s in
+        settingsStore.update { [enableOCR, fetchLinkFavicons, fetchLinkThumbnails, captureImages,
+                                captureFiles, preserveRichText, blockLocalLinkPreviews, defaultPasteAction, selectFirstOnOpen] s in
             s.retentionPolicy = RetentionPolicy(maxItemCount: count, maxAgeDays: days)
+            s.captureImages = captureImages
+            s.captureFiles = captureFiles
+            s.preserveRichText = preserveRichText
+            s.blockLocalLinkPreviews = blockLocalLinkPreviews
+            s.defaultPasteAction = defaultPasteAction
+            s.selectFirstOnOpen = selectFirstOnOpen
+            s.enableOCR = enableOCR
+            s.fetchLinkFavicons = fetchLinkFavicons
+            s.fetchLinkThumbnails = fetchLinkThumbnails
             s.moveToTopOnPaste = moveTop
             s.showPasteFlipAnimation = showFlip
             s.pasteDelayMilliseconds = delay
@@ -406,6 +434,8 @@ final class SettingsViewModel: ObservableObject {
 
 enum SettingsTab: String, CaseIterable, Identifiable {
     case general
+    case capture
+    case appearance
     case deduplication
     case shortcuts
     case privacy
@@ -416,6 +446,8 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .general: return "通用"
+        case .capture: return "采集"
+        case .appearance: return "外观"
         case .deduplication: return "去重"
         case .shortcuts: return "快捷键"
         case .privacy: return "隐私"
@@ -426,6 +458,8 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .general: return "gearshape.fill"
+        case .capture: return "doc.on.clipboard.fill"
+        case .appearance: return "paintpalette.fill"
         case .deduplication: return "square.stack.3d.down.right.fill"
         case .shortcuts: return "command"
         case .privacy: return "hand.raised.fill"
@@ -436,6 +470,8 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     var accent: Color {
         switch self {
         case .general: return Color(red: 0.18, green: 0.42, blue: 0.90)
+        case .capture: return .teal
+        case .appearance: return .pink
         case .deduplication: return Color(red: 0.05, green: 0.65, blue: 0.91)
         case .shortcuts: return Color(red: 0.49, green: 0.23, blue: 0.93)
         case .privacy: return Color(red: 0.09, green: 0.64, blue: 0.29)
@@ -629,6 +665,10 @@ struct SettingsView: View {
                         switch viewModel.selectedTab {
                         case .general:
                             generalTab
+                        case .capture:
+                            captureTab
+                        case .appearance:
+                            appearanceTab
                         case .deduplication:
                             deduplicationTab.disabled(viewModel.isMaintaining)
                         case .shortcuts:
@@ -691,9 +731,10 @@ struct SettingsView: View {
                                 .foregroundStyle(isSelected ? tab.accent : .secondary)
                             Text(tab.title)
                                 .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
+                                .fixedSize()
                                 .foregroundStyle(isSelected ? .primary : .secondary)
                         }
-                        .padding(.horizontal, 12)
+                        .padding(.horizontal, 8)
                         .padding(.vertical, 6)
                         .background {
                             if isSelected {
@@ -802,6 +843,14 @@ struct SettingsView: View {
             }
 
             SettingsCard(title: "粘贴行为", icon: "doc.on.clipboard.fill", iconColor: Color(red: 0.09, green: 0.64, blue: 0.29)) {
+                Picker("默认粘贴方式", selection: $viewModel.defaultPasteAction) {
+                    Text("原格式").tag(DefaultPasteAction.originalFormat)
+                    Text("纯文本").tag(DefaultPasteAction.plainText)
+                    Text("仅复制").tag(DefaultPasteAction.copyOnly)
+                }
+                .pickerStyle(.segmented)
+                .onChange(of: viewModel.defaultPasteAction) { _, _ in viewModel.saveGeneralSettings() }
+                Divider().opacity(0.4)
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("粘贴历史条目后移至最前")
@@ -816,16 +865,6 @@ struct SettingsView: View {
                         .toggleStyle(.switch)
                         .onChange(of: viewModel.moveToTopOnPaste) { _, _ in viewModel.saveGeneralSettings() }
                 }
-
-                Divider().opacity(0.4)
-
-                Toggle(isOn: $viewModel.showPasteFlipAnimation) {
-                    Text("粘贴时播放卡片翻转动画")
-                        .font(.system(size: 13, weight: .medium))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .toggleStyle(.switch)
-                .onChange(of: viewModel.showPasteFlipAnimation) { _, _ in viewModel.saveGeneralSettings() }
 
                 Divider().opacity(0.4)
 
@@ -846,6 +885,55 @@ struct SettingsView: View {
                 }
             }
         }
+    }
+
+    private var captureTab: some View {
+        VStack(spacing: 14) {
+            SettingsCard(title: "记录内容", icon: "doc.on.clipboard.fill", iconColor: .teal) {
+                generalToggle("记录图片", isOn: $viewModel.captureImages)
+                Divider().opacity(0.4)
+                generalToggle("在本机识别图片文字（OCR）", isOn: $viewModel.enableOCR)
+                    .disabled(!viewModel.captureImages)
+                Divider().opacity(0.4)
+                generalToggle("记录文件", isOn: $viewModel.captureFiles)
+                Divider().opacity(0.4)
+                generalToggle("保留富文本格式", isOn: $viewModel.preserveRichText)
+            }
+
+            SettingsCard(title: "链接预览", icon: "link") {
+                generalToggle("自动获取网站图标", isOn: $viewModel.fetchLinkFavicons)
+                Divider().opacity(0.4)
+                generalToggle("自动获取链接缩略图", isOn: $viewModel.fetchLinkThumbnails)
+                Divider().opacity(0.4)
+                generalToggle("不获取内网链接预览", isOn: $viewModel.blockLocalLinkPreviews)
+                Text("开启任一获取选项时，Reclip 会访问新复制的链接以获取网页标题和所选图片。")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var appearanceTab: some View {
+        SettingsCard(title: "悬浮面板", icon: "rectangle.bottomthird.inset.filled", iconColor: .pink) {
+            Picker("呼出时默认选中", selection: $viewModel.selectFirstOnOpen) {
+                Text("第一条").tag(true)
+                Text("第二条").tag(false)
+            }
+            .pickerStyle(.segmented)
+            .onChange(of: viewModel.selectFirstOnOpen) { _, _ in viewModel.saveGeneralSettings() }
+            Divider().opacity(0.4)
+            generalToggle("粘贴时播放卡片翻转动画", isOn: $viewModel.showPasteFlipAnimation)
+        }
+    }
+
+    private func generalToggle(_ title: String, isOn: Binding<Bool>) -> some View {
+        Toggle(isOn: isOn) {
+            Text(title)
+                .font(.system(size: 13, weight: .medium))
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .toggleStyle(.switch)
+        .onChange(of: isOn.wrappedValue) { _, _ in viewModel.saveGeneralSettings() }
     }
 
     // MARK: 1.5 Deduplication Tab
@@ -1148,9 +1236,9 @@ struct SettingsView: View {
                     shortcutRow(["⌃", "A"], "跳转到第 1 张卡片（也支持 ⌘← / Home）")
                     shortcutRow(["⌃", "E"], "跳转到最后 1 张卡片（也支持 ⌘→ / End）")
                     Divider().opacity(0.35)
-                    shortcutRow(["↩"], "直接以原始格式粘贴到原输入框")
+                    shortcutRow(["↩"], "按默认粘贴方式处理选中卡片")
                     shortcutRow(["⇧", "↩"], "自动剥离样式，以纯文本粘贴")
-                    shortcutRow(["⌘", "1~9"], "按住 ⌘ 显示角标，一步直贴前 9 张（加 ⇧ 纯文本）")
+                    shortcutRow(["⌘", "1~9"], "按默认方式处理前 9 张卡片（加 ⇧ 纯文本粘贴）")
                     shortcutRow(["⌘", "C"], "仅写回系统剪贴板，不自动粘贴")
                     Divider().opacity(0.35)
                     shortcutRow(["Space"], "开关原生 Quick Look 预览当前卡片")

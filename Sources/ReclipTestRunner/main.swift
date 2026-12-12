@@ -127,6 +127,65 @@ let tests: [(name: String, body: () throws -> Void)] = [
         reloaded.update { $0.showPasteFlipAnimation = true }
         try assertTrue(SettingsStore(defaults: defaults).current.showPasteFlipAnimation, "重新加载后保持开启")
     }),
+    ("SettingsStore: OCR and link downloads default to on and persist independently", {
+        let suiteName = "ReclipTestRunner.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
+            throw AssertionError(message: "无法创建临时设置域")
+        }
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let fresh = SettingsStore(defaults: defaults).current
+        try assertTrue(fresh.enableOCR && fresh.fetchLinkFavicons && fresh.fetchLinkThumbnails)
+        defaults.set(Data(#"{"pasteDelayMilliseconds":150}"#.utf8), forKey: "com.clio.settings.v1")
+        let store = SettingsStore(defaults: defaults)
+        try assertEqual(store.current, ClioSettings(pasteDelayMilliseconds: 150))
+        store.update {
+            $0.enableOCR = false
+            $0.fetchLinkFavicons = false
+        }
+        let reloaded = SettingsStore(defaults: defaults)
+        try assertEqual(reloaded.current, ClioSettings(enableOCR: false, fetchLinkFavicons: false, pasteDelayMilliseconds: 150))
+        reloaded.update {
+            $0.enableOCR = true
+            $0.fetchLinkFavicons = true
+            $0.fetchLinkThumbnails = false
+        }
+        try assertEqual(SettingsStore(defaults: defaults).current, ClioSettings(fetchLinkThumbnails: false, pasteDelayMilliseconds: 150))
+        reloaded.update {
+            $0.captureFiles = false
+            $0.captureImages = false
+            $0.preserveRichText = false
+            $0.defaultPasteAction = .copyOnly
+            $0.selectFirstOnOpen = true
+            $0.blockLocalLinkPreviews = false
+        }
+        try assertEqual(SettingsStore(defaults: defaults).current, reloaded.current)
+    }),
+    ("Default paste: plain text preserves non-text items", {
+        var item = ClipItem(contentHash: "x", contentType: .rtf, title: "text", plainText: "text", byteSize: 4)
+        try assertEqual(DefaultPasteAction.plainText.mode(for: item), .plainText)
+        try assertEqual(DefaultPasteAction.copyOnly.mode(for: item), .originalFormat)
+        item.contentType = .file
+        try assertEqual(DefaultPasteAction.plainText.mode(for: item), .originalFormat)
+        item.contentType = .image
+        item.plainText = nil
+        try assertEqual(DefaultPasteAction.plainText.mode(for: item), .originalFormat)
+    }),
+    ("Link previews: local targets are excluded by default", {
+        let suite = "ReclipTestRunner.\(UUID())"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = SettingsStore(defaults: defaults)
+        let policy = LinkPreviewPolicy(settingsStore: store)
+        for host in ["localhost", "printer.local", "127.0.0.1", "10.0.0.1", "100.64.0.1", "169.254.1.1",
+                     "172.31.9.1", "192.168.0.1", "[::1]", "[fc00::1]", "[::ffff:10.0.0.1]"] {
+            try assertTrue(!policy.allows(URL(string: "http://\(host)/")!), host)
+        }
+        try assertTrue(policy.allows(URL(string: "https://1.1.1.1/")!))
+        store.update { $0.blockLocalLinkPreviews = false }
+        try assertTrue(policy.allows(URL(string: "http://localhost/")!))
+        try assertTrue(!policy.allows(URL(string: "file:///tmp/example")!))
+    }),
     ("PrivacyGuard: concealed, transient, 1Password, internal & blacklist", {
         let g = PrivacyGuard(ignoredBundleIDs: ["com.1password.1password", "com.apple.Passwords"])
         try assertTrue(g.shouldIgnore(pasteboardTypes: ["public.utf8-plain-text", "org.nspasteboard.ConcealedType"], sourceBundleID: "com.apple.Safari"))
@@ -484,13 +543,28 @@ let tests: [(name: String, body: () throws -> Void)] = [
                 ClipRepresentationInput(uti: "public.png", data: png)
             ], imageDataForThumbnail: png
         )).item
-        let worker = VisionOCRWorker(storage: db)
+        let suiteName = "ReclipTestRunner.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
+            throw AssertionError(message: "无法创建临时设置域")
+        }
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let store = SettingsStore(defaults: defaults)
+        let worker = VisionOCRWorker(storage: db, settingsStore: store)
+        let skipped = try db.upsertClip(NewClipPayload(
+            contentHash: "ocr-off", contentType: .image, title: "OCR off",
+            representations: [ClipRepresentationInput(uti: "public.png", data: makeTextPNG(text: "SKIP"))]
+        )).item
+        store.update { $0.enableOCR = false }
+        worker.enqueueOCR(forItemID: skipped.id)
+        store.update { $0.enableOCR = true }
         let completed = DispatchSemaphore(value: 0)
         worker.onOCRCompleted = { id, _ in
             if id == item.id { completed.signal() }
         }
         worker.enqueueOCR(forItemID: item.id)
         try assertTrue(completed.wait(timeout: .now() + 90) == .success, "OCR timed out")
+        // 串行队列已处理完下一张图，关闭期间复制的图片不应被补识别。
+        try assertTrue(try db.fetchItem(id: skipped.id)?.ocrText == nil)
         let recognized = try db.fetchItem(id: item.id)?.ocrText ?? ""
         try assertTrue(recognized.uppercased().contains("CLIO"), "Expected Vision OCR to recognize 'CLIO', got: '\(recognized)'")
     }),
