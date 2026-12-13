@@ -935,7 +935,7 @@ struct SettingsView: View {
                 generalToggle("自动获取链接缩略图", isOn: $viewModel.fetchLinkThumbnails)
                 Divider().opacity(0.4)
                 generalToggle("不获取内网链接预览", isOn: $viewModel.blockLocalLinkPreviews)
-                Text("开启任一获取选项时，Reclip 会访问新复制的链接以获取网页标题和所选图片。")
+                Text("开启任一获取选项后，Reclip 会访问新复制的网址（含查询参数）以获取网页标题，也可能访问托管图片的其他网站。")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
             }
@@ -1317,7 +1317,7 @@ struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("录屏与屏幕共享时尝试隐藏卡片台")
                             .font(.system(size: 13, weight: .medium))
-                        Text("部分录屏或会议应用仍可能显示卡片台。共享敏感内容前请先确认。")
+                        Text("部分应用仍可能显示卡片台。共享前可在菜单栏开启「屏幕共享模式」，锁定卡片台和预览。")
                             .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
                     }

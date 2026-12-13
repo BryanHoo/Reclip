@@ -146,7 +146,7 @@ let tests: [(name: String, body: () throws -> Void)] = [
         reloaded.update { $0.showPasteFlipAnimation = true }
         try assertTrue(SettingsStore(defaults: defaults).current.showPasteFlipAnimation, "重新加载后保持开启")
     }),
-    ("SettingsStore: OCR and link downloads default to on and persist independently", {
+    ("SettingsStore: OCR defaults on, link downloads require opt-in and persist independently", {
         let suiteName = "ReclipTestRunner.\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: suiteName) else {
             throw AssertionError(message: "无法创建临时设置域")
@@ -154,22 +154,22 @@ let tests: [(name: String, body: () throws -> Void)] = [
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         let fresh = SettingsStore(defaults: defaults).current
-        try assertTrue(fresh.enableOCR && fresh.fetchLinkFavicons && fresh.fetchLinkThumbnails)
+        try assertTrue(fresh.enableOCR && !fresh.fetchLinkFavicons && !fresh.fetchLinkThumbnails)
         defaults.set(Data(#"{"pasteDelayMilliseconds":150}"#.utf8), forKey: "com.clio.settings.v1")
         let store = SettingsStore(defaults: defaults)
         try assertEqual(store.current, ClioSettings(pasteDelayMilliseconds: 150))
         store.update {
             $0.enableOCR = false
-            $0.fetchLinkFavicons = false
+            $0.fetchLinkThumbnails = true
         }
         let reloaded = SettingsStore(defaults: defaults)
-        try assertEqual(reloaded.current, ClioSettings(enableOCR: false, fetchLinkFavicons: false, pasteDelayMilliseconds: 150))
+        try assertEqual(reloaded.current, ClioSettings(enableOCR: false, fetchLinkThumbnails: true, pasteDelayMilliseconds: 150))
         reloaded.update {
             $0.enableOCR = true
             $0.fetchLinkFavicons = true
             $0.fetchLinkThumbnails = false
         }
-        try assertEqual(SettingsStore(defaults: defaults).current, ClioSettings(fetchLinkThumbnails: false, pasteDelayMilliseconds: 150))
+        try assertEqual(SettingsStore(defaults: defaults).current, ClioSettings(fetchLinkFavicons: true, pasteDelayMilliseconds: 150))
         reloaded.update {
             $0.captureFiles = false
             $0.captureImages = false
@@ -196,6 +196,8 @@ let tests: [(name: String, body: () throws -> Void)] = [
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = SettingsStore(defaults: defaults)
         let policy = LinkPreviewPolicy(settingsStore: store)
+        try assertTrue(!policy.allows(URL(string: "https://1.1.1.1/")!))
+        store.update { $0.fetchLinkFavicons = true }
         for host in ["localhost", "printer.local", "127.0.0.1", "10.0.0.1", "100.64.0.1", "169.254.1.1",
                      "172.31.9.1", "192.168.0.1", "[::1]", "[fc00::1]", "[::ffff:10.0.0.1]"] {
             try assertTrue(!policy.allows(URL(string: "http://\(host)/")!), host)

@@ -98,6 +98,12 @@ public final class ShelfWindowController: NSObject {
     private static let strongEaseOut = CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)
 
     public var isVisible: Bool { panel.isVisible }
+    package var isScreenSharingMode = false {
+        didSet {
+            // 共享前同步收起面板并取消待显示的 Quick Look，避免淡出期间泄露历史。
+            if isScreenSharingMode { hideImmediately() }
+        }
+    }
 
     public init(storage: any ClipStorageProtocol, pasteExecutor: PasteExecutor) {
         self.storage = storage
@@ -551,6 +557,7 @@ public final class ShelfWindowController: NSObject {
     }
 
     public func show() {
+        guard !isScreenSharingMode else { return }
         let front = NSWorkspace.shared.frontmostApplication
         previousFrontmostApp = front?.bundleIdentifier == Bundle.main.bundleIdentifier ? nil : front
 
@@ -864,6 +871,7 @@ public final class ShelfWindowController: NSObject {
     }
 
     func dispatch(_ action: ShelfKeyAction) -> Bool {
+        guard !isScreenSharingMode else { return false }
         switch action {
         case .closeQuickLook:
             quickLookController.closeIfVisible()
@@ -1013,7 +1021,7 @@ public final class ShelfWindowController: NSObject {
         }
     }
 
-    private func hideImmediatelyForPaste() {
+    private func hideImmediately() {
         cancelReload()
         quickLookController.closeIfVisible()
         removeMonitors()
@@ -1040,7 +1048,7 @@ public final class ShelfWindowController: NSObject {
         let performPaste: @MainActor () -> Void = { [weak self] in
             guard let self else { return }
             // Order out synchronously before handing focus back so CGEvent Cmd+V always lands in targetApp
-            self.hideImmediatelyForPaste()
+            self.hideImmediately()
             for case let c as ClipCardViewItem in self.collectionView.visibleItems() {
                 c.resetPasteAnimationState()
             }
@@ -1268,7 +1276,7 @@ public final class ShelfWindowController: NSObject {
     }
 
     @objc private func ctxQuickLook(_ sender: NSMenuItem) {
-        guard sender.tag >= 0, sender.tag < items.count else { return }
+        guard !isScreenSharingMode, items.indices.contains(sender.tag) else { return }
         quickLookController.showPreview(for: items[sender.tag])
     }
 

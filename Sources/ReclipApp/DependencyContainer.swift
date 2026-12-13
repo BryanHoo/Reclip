@@ -75,6 +75,9 @@ final class DependencyContainer {
             monitor: monitor,
             storage: storage,
             isVisible: initialSettings.showMenuBarIcon,
+            onScreenSharingModeChanged: { [weak shelf] enabled in
+                shelf?.isScreenSharingMode = enabled
+            },
             onToggleShelf: { [weak shelf] in
                 shelf?.toggle()
             },

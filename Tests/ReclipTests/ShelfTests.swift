@@ -24,78 +24,126 @@ func shelfTargetScreen() {
     #expect(ShelfWindowController.screenIndex(for: CGRect(x: 2000, y: 20, width: 900, height: 800), screens: screens) == nil)
 }
 
+// 打开真实面板会影响同一进程中离屏列表的滚动回调，这两个界面测试需要分开运行。
+@Suite(.serialized)
 @MainActor
-@Test("Scrolling past 200 records, refreshing and changing source filters")
-func shelfPages() async throws {
-    _ = NSApplication.shared
-    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: dir) }
-    let db = try DatabaseManager(baseDirectory: dir)
-    let board = try db.createPinboard(name: "Work")
-    for i in 0..<205 {
-        let text = "entry \(i)"
-        let item = try db.upsertClip(NewClipPayload(contentHash: text, contentType: .text,
-            title: text, plainText: text, sourceAppName: i < 3 ? "Notes" : "Mail",
-            representations: [], timestamp: Double(i))).item
-        if i < 5 { try db.addItem(item.id, toPinboard: board.id) }
-    }
-    #expect(try db.sourceAppNames() == ["Mail", "Notes"])
-    let page = try db.searchClips(query: "entry", contentType: .text, pinboardID: board.id,
-                                  sourceApp: "Notes", limit: 2, offset: 1)
-    #expect(page.map(\.title) == ["entry 1", "entry 0"])
-    let reverse = try db.searchClips(query: "entry", contentType: .text, pinboardID: board.id,
-                                     sourceApp: "Notes", limit: 2, fromEnd: true)
-    #expect(reverse.map(\.title) == ["entry 0", "entry 1"])
-    #expect(try db.searchClips(query: "", pinboardID: board.id, limit: 2, fromEnd: true)
-        .map(\.title) == ["entry 4", "entry 3"])
-    let shelf = ShelfWindowController(storage: db, pasteExecutor: PasteExecutor(storage: db, monitor: nil))
-    let root = try #require(shelf.panel.contentView)
-    let list = try #require(descendants(NSCollectionView.self, in: root).first)
-    func waitForCount(_ count: Int) async throws {
-        for _ in 0..<100 {
-            root.layoutSubtreeIfNeeded()
-            if !list.isHidden && list.numberOfItems(inSection: 0) == count { return }
+struct ShelfWindowTests {
+    @Test("Scrolling past 200 records, refreshing and changing source filters")
+    func shelfPages() async throws {
+        _ = NSApplication.shared
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let db = try DatabaseManager(baseDirectory: dir)
+        let board = try db.createPinboard(name: "Work")
+        for i in 0..<205 {
+            let text = "entry \(i)"
+            let item = try db.upsertClip(NewClipPayload(contentHash: text, contentType: .text,
+                title: text, plainText: text, sourceAppName: i < 3 ? "Notes" : "Mail",
+                representations: [], timestamp: Double(i))).item
+            if i < 5 { try db.addItem(item.id, toPinboard: board.id) }
+        }
+        #expect(try db.sourceAppNames() == ["Mail", "Notes"])
+        let page = try db.searchClips(query: "entry", contentType: .text, pinboardID: board.id,
+                                      sourceApp: "Notes", limit: 2, offset: 1)
+        #expect(page.map(\.title) == ["entry 1", "entry 0"])
+        let reverse = try db.searchClips(query: "entry", contentType: .text, pinboardID: board.id,
+                                         sourceApp: "Notes", limit: 2, fromEnd: true)
+        #expect(reverse.map(\.title) == ["entry 0", "entry 1"])
+        #expect(try db.searchClips(query: "", pinboardID: board.id, limit: 2, fromEnd: true)
+            .map(\.title) == ["entry 4", "entry 3"])
+        let shelf = ShelfWindowController(storage: db, pasteExecutor: PasteExecutor(storage: db, monitor: nil))
+        let root = try #require(shelf.panel.contentView)
+        let list = try #require(descendants(NSCollectionView.self, in: root).first)
+        func waitForCount(_ count: Int) async throws {
+            for _ in 0..<100 {
+                root.layoutSubtreeIfNeeded()
+                if !list.isHidden && list.numberOfItems(inSection: 0) == count { return }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            try #require(list.numberOfItems(inSection: 0) == count)
+        }
+        shelf.prepareForOpen()
+        try await waitForCount(40)
+        #expect(shelf.dispatch(.jumpToEnd))
+        for _ in 0..<100 where list.selectionIndexPaths.first?.item != 39 {
             try await Task.sleep(for: .milliseconds(20))
         }
-        try #require(list.numberOfItems(inSection: 0) == count)
+        try #require(list.selectionIndexPaths.first?.item == 39)
+        let lastCard = shelf.collectionView(list, itemForRepresentedObjectAt: IndexPath(item: 39, section: 0))
+        #expect(descendants(NSTextField.self, in: lastCard.view).contains { $0.stringValue == "entry 0" })
+        list.scrollToItems(at: [IndexPath(item: 0, section: 0)], scrollPosition: .left)
+        try await waitForCount(80)
+        #expect(list.selectionIndexPaths.first?.item == 79)
+        #expect(shelf.dispatch(.jumpToStart))
+        try await waitForCount(40)
+        #expect(list.selectionIndexPaths.first?.item == 0)
+        let firstCard = shelf.collectionView(list, itemForRepresentedObjectAt: IndexPath(item: 0, section: 0))
+        #expect(descendants(NSTextField.self, in: firstCard.view).contains { $0.stringValue == "entry 204" })
+        for count in [80, 120, 160, 200, 205] {
+            let last = IndexPath(item: list.numberOfItems(inSection: 0) - 1, section: 0)
+            list.scrollToItems(at: [last], scrollPosition: .right)
+            try await waitForCount(count)
+        }
+        shelf.setSourceAppFilter("Notes")
+        try await waitForCount(3)
+        try db.deleteItem(id: page[0].id)
+        shelf.reloadItems()
+        try await waitForCount(2)
+        shelf.setContentTypeFilter(.image)
+        try await waitForCount(0)
+        shelf.prepareForOpen()
+        try await waitForCount(40)
+        _ = try db.upsertClip(NewClipPayload(contentHash: "latest", contentType: .text,
+            title: "latest", plainText: "latest", sourceAppName: "Mail", representations: [], timestamp: 300))
+        list.scrollToItems(at: [IndexPath(item: 39, section: 0)], scrollPosition: .right)
+        try await waitForCount(80)
+        let card = shelf.collectionView(list, itemForRepresentedObjectAt: IndexPath(item: 0, section: 0))
+        #expect(descendants(NSTextField.self, in: card.view).contains { $0.stringValue == "latest" })
     }
-    shelf.prepareForOpen()
-    try await waitForCount(40)
-    #expect(shelf.dispatch(.jumpToEnd))
-    for _ in 0..<100 where list.selectionIndexPaths.first?.item != 39 {
-        try await Task.sleep(for: .milliseconds(20))
+
+    @Test("Screen sharing closes the shelf, blocks reopening and keeps recording until unlocked")
+    func shelfScreenSharing() async throws {
+        _ = NSApplication.shared
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let db = try DatabaseManager(baseDirectory: dir)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let monitor = PasteboardMonitor(storage: db, pasteboard: board, privacyGuard: PrivacyGuard(ignoredBundleIDs: []))
+        monitor.start()
+        defer { monitor.stop() }
+        let shelf = ShelfWindowController(storage: db, pasteExecutor: PasteExecutor(storage: db, monitor: monitor))
+        let status = StatusBarController(monitor: monitor, storage: db, isVisible: false,
+            onScreenSharingModeChanged: { shelf.isScreenSharingMode = $0 },
+            onToggleShelf: { shelf.toggle() }, onOpenSettings: {}, onHistoryCleared: {})
+        let menu = NSMenu()
+        status.menuNeedsUpdate(menu)
+        shelf.show()
+        defer { shelf.isScreenSharingMode = true }
+        try #require(shelf.isVisible)
+        let index = try #require(menu.items.firstIndex { $0.title == "屏幕共享模式" })
+        menu.performActionForItem(at: index)
+        #expect(!shelf.isVisible)
+        status.menuNeedsUpdate(menu)
+        #expect(menu.item(withTitle: "屏幕共享模式")?.state == .on)
+        #expect(menu.item(withTitle: "打开 Reclip")?.isEnabled == false)
+        shelf.toggle()
+        #expect(!shelf.isVisible)
+        #expect(!shelf.dispatch(.toggleQuickLook))
+
+        board.clearContents()
+        board.setString("shared", forType: .string)
+        for _ in 0..<40 {
+            if try !db.fetchHistory().isEmpty { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(try db.fetchHistory().map(\.plainText) == ["shared"])
+        menu.performActionForItem(at: index)
+        #expect(!shelf.isVisible)
+        status.menuNeedsUpdate(menu)
+        menu.performActionForItem(at: try #require(menu.items.firstIndex { $0.title == "打开 Reclip" }))
+        #expect(shelf.isVisible)
     }
-    try #require(list.selectionIndexPaths.first?.item == 39)
-    let lastCard = shelf.collectionView(list, itemForRepresentedObjectAt: IndexPath(item: 39, section: 0))
-    #expect(descendants(NSTextField.self, in: lastCard.view).contains { $0.stringValue == "entry 0" })
-    list.scrollToItems(at: [IndexPath(item: 0, section: 0)], scrollPosition: .left)
-    try await waitForCount(80)
-    #expect(list.selectionIndexPaths.first?.item == 79)
-    #expect(shelf.dispatch(.jumpToStart))
-    try await waitForCount(40)
-    #expect(list.selectionIndexPaths.first?.item == 0)
-    let firstCard = shelf.collectionView(list, itemForRepresentedObjectAt: IndexPath(item: 0, section: 0))
-    #expect(descendants(NSTextField.self, in: firstCard.view).contains { $0.stringValue == "entry 204" })
-    for count in [80, 120, 160, 200, 205] {
-        let last = IndexPath(item: list.numberOfItems(inSection: 0) - 1, section: 0)
-        list.scrollToItems(at: [last], scrollPosition: .right)
-        try await waitForCount(count)
-    }
-    shelf.setSourceAppFilter("Notes")
-    try await waitForCount(3)
-    try db.deleteItem(id: page[0].id)
-    shelf.reloadItems()
-    try await waitForCount(2)
-    shelf.setContentTypeFilter(.image)
-    try await waitForCount(0)
-    shelf.prepareForOpen()
-    try await waitForCount(40)
-    _ = try db.upsertClip(NewClipPayload(contentHash: "latest", contentType: .text,
-        title: "latest", plainText: "latest", sourceAppName: "Mail", representations: [], timestamp: 300))
-    list.scrollToItems(at: [IndexPath(item: 39, section: 0)], scrollPosition: .right)
-    try await waitForCount(80)
-    let card = shelf.collectionView(list, itemForRepresentedObjectAt: IndexPath(item: 0, section: 0))
-    #expect(descendants(NSTextField.self, in: card.view).contains { $0.stringValue == "latest" })
 }
 
 @MainActor

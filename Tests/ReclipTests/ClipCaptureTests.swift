@@ -196,6 +196,46 @@ struct ClipCaptureTests {
     }
 
     @MainActor
+    @Test("An image accompanying a file promise is captured only when both capture settings allow it")
+    func promisedImage() async throws {
+        let suite = "ReclipTests.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        let board = NSPasteboard.withUniqueName()
+        defer {
+            board.releaseGlobally()
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let db = try DatabaseManager(baseDirectory: dir)
+        let store = SettingsStore(defaults: defaults)
+        let monitor = PasteboardMonitor(storage: db, pasteboard: board,
+            privacyGuard: PrivacyGuard(ignoredBundleIDs: []), settingsStore: store)
+        monitor.start()
+        defer { monitor.stop() }
+        let gif = try #require(Data(base64Encoded: "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="))
+        for (files, images) in [(false, true), (true, false), (true, true)] {
+            store.update {
+                $0.captureFiles = files
+                $0.captureImages = images
+            }
+            let item = NSPasteboardItem()
+            item.setData(Data([1]), forType: .init("com.apple.pasteboard.promised-file-url"))
+            item.setData(gif, forType: .init("com.compuserve.gif"))
+            board.clearContents()
+            try #require(board.writeObjects([item]))
+            try await Task.sleep(for: .milliseconds(600))
+            if !files || !images { #expect(try db.fetchHistory().isEmpty) }
+        }
+        let clip = try #require(try db.fetchHistory().first)
+        #expect(clip.contentType == .image)
+        let reps = try db.fetchRepresentations(forItemID: clip.id)
+        let original = try #require(reps.first { $0.uti == "com.compuserve.gif" })
+        #expect(try db.loadRepresentationData(original) == gif)
+        #expect(!reps.contains { $0.uti == "com.apple.pasteboard.promised-file-url" })
+    }
+
+    @MainActor
     @Test("Capture settings filter file copies and mixed formats without losing plain text")
     func captureSettings() async throws {
         let suite = "ReclipTests.\(UUID())"

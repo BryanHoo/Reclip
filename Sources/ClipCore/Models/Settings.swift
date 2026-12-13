@@ -191,8 +191,8 @@ public struct ClioSettings: Codable, Sendable, Equatable {
         blockLocalLinkPreviews: Bool = true,
         defaultPasteAction: DefaultPasteAction = .originalFormat,
         selectFirstOnOpen: Bool = false,
-        fetchLinkFavicons: Bool = true,
-        fetchLinkThumbnails: Bool = true,
+        fetchLinkFavicons: Bool = false,
+        fetchLinkThumbnails: Bool = false,
         moveToTopOnPaste: Bool = true,
         showPasteFlipAnimation: Bool = true,
         pasteDelayMilliseconds: Int = 70,
@@ -232,8 +232,9 @@ public struct ClioSettings: Codable, Sendable, Equatable {
         self.blockLocalLinkPreviews = try c.decodeIfPresent(Bool.self, forKey: .blockLocalLinkPreviews) ?? true
         self.defaultPasteAction = try c.decodeIfPresent(DefaultPasteAction.self, forKey: .defaultPasteAction) ?? .originalFormat
         self.selectFirstOnOpen = try c.decodeIfPresent(Bool.self, forKey: .selectFirstOnOpen) ?? false
-        self.fetchLinkFavicons = try c.decodeIfPresent(Bool.self, forKey: .fetchLinkFavicons) ?? true
-        self.fetchLinkThumbnails = try c.decodeIfPresent(Bool.self, forKey: .fetchLinkThumbnails) ?? true
+        // 仅沿用已保存的选项，旧配置缺少字段时也不主动访问剪贴板里的网址。
+        self.fetchLinkFavicons = try c.decodeIfPresent(Bool.self, forKey: .fetchLinkFavicons) ?? false
+        self.fetchLinkThumbnails = try c.decodeIfPresent(Bool.self, forKey: .fetchLinkThumbnails) ?? false
         self.moveToTopOnPaste = try c.decodeIfPresent(Bool.self, forKey: .moveToTopOnPaste) ?? true
         self.showPasteFlipAnimation = try c.decodeIfPresent(Bool.self, forKey: .showPasteFlipAnimation) ?? true
         self.pasteDelayMilliseconds = try c.decodeIfPresent(Int.self, forKey: .pasteDelayMilliseconds) ?? 70

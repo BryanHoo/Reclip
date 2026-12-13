@@ -165,14 +165,15 @@ public final class PasteboardMonitor: @unchecked Sendable {
             return
         }
 
-        // Skip promised-only drags to avoid blocking source app
-        if rawTypes.contains(Self.promisedUTI) && !rawTypes.contains("public.file-url") && !rawTypes.contains("public.utf8-plain-text") {
-            return
-        }
-
         // Finder 还会提供文件名和路径文本；关闭文件记录时必须跳过整次复制。
         let settings = settingsProvider()
         if !settings.captureFiles && (rawTypes.contains("public.file-url") || rawTypes.contains(Self.promisedUTI)) {
+            return
+        }
+        // 只读取文件承诺旁已有的内容，不向来源应用请求生成文件。
+        if rawTypes.contains(Self.promisedUTI) && !rawTypes.contains("public.file-url")
+            && !rawTypes.contains("public.utf8-plain-text")
+            && !(settings.captureImages && rawTypes.contains(where: ClipboardImage.utis.contains)) {
             return
         }
 
