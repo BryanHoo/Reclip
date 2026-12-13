@@ -1,5 +1,9 @@
 # 更新日志
 
+## [0.7.0](https://github.com/BryanHoo/Reclip/releases/tag/v0.7.0) - 2026-12-13
+
+- 卡片台的文本和代码预览默认自动换行，超出卡片空间时在最后一行截断。可在「偏好设置 → 外观」关闭「文本预览自动换行」，改为单行预览。
+
 ## [0.6.0](https://github.com/BryanHoo/Reclip/releases/tag/v0.6.0) - 2026-12-13
 
 ### 隐私与使用体验
