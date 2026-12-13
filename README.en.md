@@ -86,12 +86,6 @@ ditto build/Reclip.app /Applications/Reclip.app
 open /Applications/Reclip.app
 ```
 
-### Publishing In-App Updates (Maintainers)
-
-The public key (`SUPublicEDKey`) is embedded in `scripts/bundle-app.sh`. Local builds require no update key setup. Releases use the matching private key from the `SPARKLE_PRIVATE_KEY` GitHub Actions secret. Back up the [Sparkle signing key](https://sparkle-project.org/documentation/publishing/) stored under the `Reclip` account in Keychain securely. Never commit it or regenerate it for each release.
-
-Increment both the display version and build number (`CFBundleVersion`) in `scripts/bundle-app.sh` before pushing a matching `vX.Y.Z` tag. The Release workflow publishes the signed `appcast.xml` alongside the notarized DMG. Prereleases stay out of the update feed.
-
 ### Accessibility Permission (for Direct Paste)
 
 To enable automatic `⌘V` direct pasting into other apps, grant **Reclip** permission in:
@@ -103,4 +97,4 @@ Thanks to the original contributors and the [LINUX DO](https://linux.do/) commun
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+[MIT](LICENSE)

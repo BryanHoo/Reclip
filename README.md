@@ -86,12 +86,6 @@ ditto build/Reclip.app /Applications/Reclip.app
 open /Applications/Reclip.app
 ```
 
-### 发布应用内更新（维护者）
-
-更新公钥 `SUPublicEDKey` 已内置于 `scripts/bundle-app.sh`，本地构建无需配置。发布时使用 GitHub Actions 机密 `SPARKLE_PRIVATE_KEY` 中的配对私钥。请安全备份钥匙串中账户为 `Reclip` 的 [Sparkle 签名密钥](https://sparkle-project.org/documentation/publishing/)，不要提交私钥或为每次发布重新生成密钥。
-
-每次发布都要递增 `scripts/bundle-app.sh` 中的显示版本和构建号（`CFBundleVersion`），再推送对应的 `vX.Y.Z` 标签。Release 工作流将签名的 `appcast.xml` 和公证后的 DMG 一起发布。预发布版不进入更新清单。
-
 ### 辅助功能权限（用于回车直接粘贴）
 
 如需支持选中卡片后自动向目标应用发送 `⌘V` 直接粘贴，请在系统设置中授予 **Reclip** 权限：
@@ -103,4 +97,4 @@ open /Applications/Reclip.app
 
 ## 开源协议
 
-MIT — 详见 [LICENSE](LICENSE)。
+[MIT](LICENSE)
