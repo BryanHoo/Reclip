@@ -55,6 +55,7 @@ History, Pinboards, and search results load as you scroll. Choose More → Filte
 | `⌘C` | Copy selected item back to clipboard without pasting |
 | `Space` | Toggle native Quick Look preview |
 | `⌘F` *(or start typing)* | Search text, titles, apps, and OCR image text |
+| `⌘,` | Hide the focused shelf and open Preferences |
 | `⌃Tab` / `⇧⌃Tab` *(or `⌘[` / `⌘]`)* | Switch between History and Pinboards |
 | `⌘⌫` | Delete item (or remove from current Pinboard) |
 | `Esc` | Close Quick Look → Clear search → Hide shelf |

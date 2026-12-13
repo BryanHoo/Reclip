@@ -39,6 +39,7 @@ public enum ShelfKeyAction: Sendable, Equatable {
     case closeQuickLook
     case collapseAndClearSearch
     case hidePanel
+    case openSettings
     case expandAndFocusSearch(initialText: String?)
     case unfocusSearchToCards
     case toggleQuickLook
@@ -71,6 +72,7 @@ public enum ShelfKeyRouter {
     public static let kVK_RightBracket = 0x1E
     public static let kVK_LeftBracket  = 0x21
     public static let kVK_Return       = 0x24
+    public static let kVK_Comma        = 0x2B
     public static let kVK_Tab          = 0x30
     public static let kVK_Space        = 0x31
     public static let kVK_Delete       = 0x33
@@ -100,7 +102,10 @@ public enum ShelfKeyRouter {
             return .hidePanel
         }
 
-        // 2. Cmd+F -> expand & focus search
+        // 2. 卡片区和搜索框共用的快捷键，需在搜索框接管输入前处理。
+        if modifiers == .command && keyCode == kVK_Comma {
+            return .openSettings
+        }
         if modifiers == .command && keyCode == kVK_F {
             return .expandAndFocusSearch(initialText: nil)
         }

@@ -666,6 +666,11 @@ let tests: [(name: String, body: () throws -> Void)] = [
 
         // Search focused (not IME composing): Ctrl+A/E and Cmd+A/E pass through for text editing, Enter still pastes!
         let searching = ShelfKeyContext(isSearchExpanded: true, isSearchFocused: true, hasSearchQuery: true, hasMarkedText: false)
+        for context in [browsing, searching] {
+            try assertEqual(ShelfKeyRouter.route(keyCode: ShelfKeyRouter.kVK_Comma, modifiers: .command, characters: ",", context: context), .openSettings)
+            try assertEqual(ShelfKeyRouter.route(keyCode: ShelfKeyRouter.kVK_Comma, modifiers: [.command, .shift], characters: "<", context: context), .passToResponder)
+        }
+        try assertEqual(ShelfKeyRouter.route(keyCode: ShelfKeyRouter.kVK_Comma, modifiers: [], characters: ",", context: searching), .passToResponder)
         try assertEqual(ShelfKeyRouter.route(keyCode: ShelfKeyRouter.kVK_A, modifiers: [.command], characters: "a", context: searching), .passToResponder)
         try assertEqual(ShelfKeyRouter.route(keyCode: ShelfKeyRouter.kVK_A, modifiers: [.control], characters: "a", context: searching), .passToResponder)
         try assertEqual(ShelfKeyRouter.route(keyCode: ShelfKeyRouter.kVK_E, modifiers: [.control], characters: "e", context: searching), .passToResponder)

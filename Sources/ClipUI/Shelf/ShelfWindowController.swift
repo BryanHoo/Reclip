@@ -878,6 +878,11 @@ public final class ShelfWindowController: NSObject {
             hide(restoreFocus: true)
             return true
 
+        case .openSettings:
+            guard panel.isKeyWindow else { return false }
+            handleMenuOpenSettings()
+            return true
+
         case .expandAndFocusSearch(let initialText):
             expandAndFocusSearch(initialText: initialText)
             return true
