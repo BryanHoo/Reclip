@@ -155,6 +155,7 @@ let tests: [(name: String, body: () throws -> Void)] = [
 
         let fresh = SettingsStore(defaults: defaults).current
         try assertTrue(fresh.enableOCR && !fresh.fetchLinkFavicons && !fresh.fetchLinkThumbnails)
+        try assertTrue(fresh.wrapTextPreviews, "文本预览默认自动换行")
         defaults.set(Data(#"{"pasteDelayMilliseconds":150}"#.utf8), forKey: "com.clio.settings.v1")
         let store = SettingsStore(defaults: defaults)
         try assertEqual(store.current, ClioSettings(pasteDelayMilliseconds: 150))
@@ -176,6 +177,7 @@ let tests: [(name: String, body: () throws -> Void)] = [
             $0.preserveRichText = false
             $0.defaultPasteAction = .copyOnly
             $0.selectFirstOnOpen = true
+            $0.wrapTextPreviews = false
             $0.blockLocalLinkPreviews = false
         }
         try assertEqual(SettingsStore(defaults: defaults).current, reloaded.current)

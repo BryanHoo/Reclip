@@ -57,6 +57,7 @@ final class DependencyContainer {
         self.shelfController.showPasteFlipAnimation = initialSettings.showPasteFlipAnimation
         self.shelfController.defaultPasteAction = initialSettings.defaultPasteAction
         self.shelfController.selectFirstOnOpen = initialSettings.selectFirstOnOpen
+        self.shelfController.wrapTextPreviews = initialSettings.wrapTextPreviews
 
         let shelf = self.shelfController
         self.settingsWindowController = SettingsWindowController(
@@ -130,6 +131,7 @@ final class DependencyContainer {
                 shelf?.showPasteFlipAnimation = updated.showPasteFlipAnimation
                 shelf?.defaultPasteAction = updated.defaultPasteAction
                 shelf?.selectFirstOnOpen = updated.selectFirstOnOpen
+                shelf?.wrapTextPreviews = updated.wrapTextPreviews
                 guard let self else { return }
                 self.statusBarController.setVisible(self.settingsStore.current.showMenuBarIcon)
                 guard self.registeredHotKey != newHotKey else { return }

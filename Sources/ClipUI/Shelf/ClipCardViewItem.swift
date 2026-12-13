@@ -249,9 +249,10 @@ public final class ClipCardViewItem: NSCollectionViewItem {
         cardContainer.addSubview(bodyContainer)
 
         // 1. Text / Code
-        textPreviewLabel.maximumNumberOfLines = 8
-        textPreviewLabel.lineBreakMode = .byTruncatingTail
+        // 控件和段落都允许换行，超长正文优先压缩到标题和字数之间，只在最后一行省略。
+        textPreviewLabel.lineBreakMode = .byWordWrapping
         textPreviewLabel.cell?.truncatesLastVisibleLine = true
+        textPreviewLabel.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
         textPreviewLabel.isSelectable = false
         textPreviewLabel.translatesAutoresizingMaskIntoConstraints = false
         bodyContainer.addSubview(textPreviewLabel)
@@ -741,7 +742,8 @@ public final class ClipCardViewItem: NSCollectionViewItem {
         index: Int,
         storage: any ClipStorageProtocol,
         boardColorHex: String? = nil,
-        showShortcutHint: Bool = false
+        showShortcutHint: Bool = false,
+        wrapTextPreviews: Bool = true
     ) {
         resetPasteAnimationState()
         thumbnailTask?.cancel()
@@ -835,6 +837,7 @@ public final class ClipCardViewItem: NSCollectionViewItem {
         switch item.contentType {
         case .text, .rtf, .html, .code:
             textPreviewLabel.isHidden = false
+            textPreviewLabel.maximumNumberOfLines = wrapTextPreviews ? 0 : 1
             bottomMetaLabel.isHidden = false
             let rawText = item.plainText ?? item.title
             let font: NSFont = item.contentType == .code
@@ -1006,7 +1009,7 @@ public final class ClipCardViewItem: NSCollectionViewItem {
     private static func styledBodyText(_ text: String, font: NSFont) -> NSAttributedString {
         let style = NSMutableParagraphStyle()
         style.lineHeightMultiple = 1.22
-        style.lineBreakMode = .byTruncatingTail
+        style.lineBreakMode = .byWordWrapping
         return NSAttributedString(
             string: text,
             attributes: [

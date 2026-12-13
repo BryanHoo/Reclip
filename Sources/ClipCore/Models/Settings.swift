@@ -159,6 +159,7 @@ public struct ClioSettings: Codable, Sendable, Equatable {
     public var blockLocalLinkPreviews: Bool
     public var defaultPasteAction: DefaultPasteAction
     public var selectFirstOnOpen: Bool
+    public var wrapTextPreviews: Bool
     public var fetchLinkFavicons: Bool
     public var fetchLinkThumbnails: Bool
     public var moveToTopOnPaste: Bool
@@ -191,6 +192,7 @@ public struct ClioSettings: Codable, Sendable, Equatable {
         blockLocalLinkPreviews: Bool = true,
         defaultPasteAction: DefaultPasteAction = .originalFormat,
         selectFirstOnOpen: Bool = false,
+        wrapTextPreviews: Bool = true,
         fetchLinkFavicons: Bool = false,
         fetchLinkThumbnails: Bool = false,
         moveToTopOnPaste: Bool = true,
@@ -210,6 +212,7 @@ public struct ClioSettings: Codable, Sendable, Equatable {
         self.blockLocalLinkPreviews = blockLocalLinkPreviews
         self.defaultPasteAction = defaultPasteAction
         self.selectFirstOnOpen = selectFirstOnOpen
+        self.wrapTextPreviews = wrapTextPreviews
         self.fetchLinkFavicons = fetchLinkFavicons
         self.fetchLinkThumbnails = fetchLinkThumbnails
         self.moveToTopOnPaste = moveToTopOnPaste
@@ -232,6 +235,7 @@ public struct ClioSettings: Codable, Sendable, Equatable {
         self.blockLocalLinkPreviews = try c.decodeIfPresent(Bool.self, forKey: .blockLocalLinkPreviews) ?? true
         self.defaultPasteAction = try c.decodeIfPresent(DefaultPasteAction.self, forKey: .defaultPasteAction) ?? .originalFormat
         self.selectFirstOnOpen = try c.decodeIfPresent(Bool.self, forKey: .selectFirstOnOpen) ?? false
+        self.wrapTextPreviews = try c.decodeIfPresent(Bool.self, forKey: .wrapTextPreviews) ?? true
         // 仅沿用已保存的选项，旧配置缺少字段时也不主动访问剪贴板里的网址。
         self.fetchLinkFavicons = try c.decodeIfPresent(Bool.self, forKey: .fetchLinkFavicons) ?? false
         self.fetchLinkThumbnails = try c.decodeIfPresent(Bool.self, forKey: .fetchLinkThumbnails) ?? false

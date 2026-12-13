@@ -147,6 +147,32 @@ struct ShelfWindowTests {
 }
 
 @MainActor
+@Test("Long text wraps within the card before truncating the last visible line")
+func cardTextWrapping() throws {
+    _ = NSApplication.shared
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let db = try DatabaseManager(baseDirectory: dir)
+    let text = String(repeating: "这是一段没有手动换行的长文本。", count: 20)
+    let item = ClipItem(contentHash: "long", contentType: .text, title: "Long",
+                        plainText: text, byteSize: Int64(text.utf8.count))
+    let card = ClipCardViewItem()
+    let view = card.view
+    card.configure(with: item, index: 0, storage: db)
+    view.layoutSubtreeIfNeeded()
+    let preview = try #require(descendants(NSTextField.self, in: view).first { $0.stringValue == text })
+    let font = try #require(preview.font)
+    #expect(preview.frame.height > 2 * font.pointSize)
+    #expect(preview.frame.height < view.bounds.height)
+    #expect(preview.cell?.truncatesLastVisibleLine == true)
+
+    card.configure(with: item, index: 0, storage: db, wrapTextPreviews: false)
+    view.layoutSubtreeIfNeeded()
+    #expect(preview.frame.height > 0)
+    #expect(preview.frame.height < 2 * font.pointSize)
+}
+
+@MainActor
 @Test("Rapid policy changes leave the final duplicate scan and fingerprint rules active")
 func latestDedupScan() async throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

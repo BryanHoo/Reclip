@@ -35,6 +35,12 @@ public final class ShelfWindowController: NSObject {
     public var showPasteFlipAnimation = true
     public var defaultPasteAction: DefaultPasteAction = .originalFormat
     public var selectFirstOnOpen = false
+    public var wrapTextPreviews = true {
+        didSet {
+            guard oldValue != wrapTextPreviews, panel.isVisible else { return }
+            collectionView.reloadItems(at: collectionView.indexPathsForVisibleItems())
+        }
+    }
 
     let panel: ShelfPanel
     private let shelfGlass = GlassSurfaceView(variant: .shelfClear, cornerRadius: 24)
@@ -1507,7 +1513,8 @@ extension ShelfWindowController: NSCollectionViewDataSource, NSCollectionViewDel
                 index: idx,
                 storage: storage,
                 boardColorHex: itemPinboardColorHex,
-                showShortcutHint: isCommandHeld && !loadingFromEnd
+                showShortcutHint: isCommandHeld && !loadingFromEnd,
+                wrapTextPreviews: wrapTextPreviews
             )
             cell.onDoubleClick = { [weak self] in
                 self?.performCardAction(at: idx, mode: .originalFormat, simulatePaste: true)

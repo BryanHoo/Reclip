@@ -23,6 +23,7 @@ final class SettingsViewModel: ObservableObject {
     @Published var blockLocalLinkPreviews: Bool
     @Published var defaultPasteAction: DefaultPasteAction
     @Published var selectFirstOnOpen: Bool
+    @Published var wrapTextPreviews: Bool
     @Published var fetchLinkFavicons: Bool
     @Published var fetchLinkThumbnails: Bool
     @Published var moveToTopOnPaste: Bool
@@ -80,6 +81,7 @@ final class SettingsViewModel: ObservableObject {
         self.blockLocalLinkPreviews = s.blockLocalLinkPreviews
         self.defaultPasteAction = s.defaultPasteAction
         self.selectFirstOnOpen = s.selectFirstOnOpen
+        self.wrapTextPreviews = s.wrapTextPreviews
         self.fetchLinkFavicons = s.fetchLinkFavicons
         self.fetchLinkThumbnails = s.fetchLinkThumbnails
         self.moveToTopOnPaste = s.moveToTopOnPaste
@@ -108,7 +110,8 @@ final class SettingsViewModel: ObservableObject {
         let delay = Int(pasteDelayMs.rounded())
         let showIcon = showMenuBarIcon
         settingsStore.update { [enableOCR, fetchLinkFavicons, fetchLinkThumbnails, captureImages,
-                                captureFiles, preserveRichText, blockLocalLinkPreviews, defaultPasteAction, selectFirstOnOpen] s in
+                                captureFiles, preserveRichText, blockLocalLinkPreviews, defaultPasteAction,
+                                selectFirstOnOpen, wrapTextPreviews] s in
             s.retentionPolicy = RetentionPolicy(maxItemCount: count, maxAgeDays: days)
             s.captureImages = captureImages
             s.captureFiles = captureFiles
@@ -116,6 +119,7 @@ final class SettingsViewModel: ObservableObject {
             s.blockLocalLinkPreviews = blockLocalLinkPreviews
             s.defaultPasteAction = defaultPasteAction
             s.selectFirstOnOpen = selectFirstOnOpen
+            s.wrapTextPreviews = wrapTextPreviews
             s.enableOCR = enableOCR
             s.fetchLinkFavicons = fetchLinkFavicons
             s.fetchLinkThumbnails = fetchLinkThumbnails
@@ -950,6 +954,8 @@ struct SettingsView: View {
             }
             .pickerStyle(.segmented)
             .onChange(of: viewModel.selectFirstOnOpen) { _, _ in viewModel.saveGeneralSettings() }
+            Divider().opacity(0.4)
+            generalToggle("文本预览自动换行", isOn: $viewModel.wrapTextPreviews)
             Divider().opacity(0.4)
             generalToggle("粘贴时播放卡片翻转动画", isOn: $viewModel.showPasteFlipAnimation)
         }
