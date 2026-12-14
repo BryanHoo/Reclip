@@ -20,12 +20,13 @@ permissions:
 
 jobs:
   release:
-    runs-on: macos-26-intel
+    runs-on: macos-15
     timeout-minutes: 60
     defaults:
       run:
         shell: bash
     env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
       RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
     steps:
       - name: Validate release tag
@@ -46,10 +47,7 @@ jobs:
         run: |
           ./scripts/run-tests.sh
           swift test --no-parallel
-          # Intel 运行器只用于构建，发布包仍以 ARM64 为目标。
-          sed -i '' 's/swift build/swift build --triple arm64-apple-macosx14.0/g' scripts/bundle-app.sh
           ./scripts/bundle-app.sh --release
-          git restore -- scripts/bundle-app.sh
           lipo -verify_arch arm64 build/Reclip.app/Contents/MacOS/Reclip
           # 以应用包声明的版本为准，避免发布标签与安装后的版本不一致。
           version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' build/Reclip.app/Contents/Info.plist)"
