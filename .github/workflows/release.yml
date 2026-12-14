@@ -51,7 +51,7 @@ jobs:
           sed -i '' 's/swift build/swift build --triple arm64-apple-macosx14.0/g' scripts/bundle-app.sh
           ./scripts/bundle-app.sh --release
           git restore -- scripts/bundle-app.sh
-          lipo -verify_arch arm64 build/Reclip.app/Contents/MacOS/Reclip
+          test "$(lipo -archs build/Reclip.app/Contents/MacOS/Reclip)" = arm64
           # 以应用包声明的版本为准，避免发布标签与安装后的版本不一致。
           version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' build/Reclip.app/Contents/Info.plist)"
           if [[ -n "$RELEASE_TAG" && "${RELEASE_TAG%%-*}" != "v${version}" ]]; then
