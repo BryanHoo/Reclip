@@ -4,6 +4,14 @@ import ClipStorage
 import Foundation
 import os
 
+enum WeChatImage {
+    static let bundleID = "com.tencent.xinWeChat"
+
+    static func isSingleImage(_ paths: [String]) -> Bool {
+        paths.count == 1 && ClipboardImage.isImageFile(paths[0])
+    }
+}
+
 public final class PasteboardMonitor: @unchecked Sendable {
     private static let allowedUTIs: [NSPasteboard.PasteboardType] = [
         NSPasteboard.PasteboardType("public.utf8-plain-text"),
@@ -165,11 +173,8 @@ public final class PasteboardMonitor: @unchecked Sendable {
             return
         }
 
-        // Finder 还会提供文件名和路径文本；关闭文件记录时必须跳过整次复制。
         let settings = settingsProvider()
-        if !settings.captureFiles && (rawTypes.contains("public.file-url") || rawTypes.contains(Self.promisedUTI)) {
-            return
-        }
+        if !settings.captureFiles && rawTypes.contains(Self.promisedUTI) { return }
         // 只读取文件承诺旁已有的内容，不向来源应用请求生成文件。
         if rawTypes.contains(Self.promisedUTI) && !rawTypes.contains("public.file-url")
             && !rawTypes.contains("public.utf8-plain-text")
@@ -189,21 +194,38 @@ public final class PasteboardMonitor: @unchecked Sendable {
                          bundleID: String?, appName: String?) {
         let pb = pasteboard
         guard state.withLock({ $0.generation == generation }), pb.changeCount == currentCount else { return }
+        guard let snapshot = Self.readSnapshot(from: pb, rawTypes: rawTypes, settings: settings, bundleID: bundleID),
+              pb.changeCount == currentCount else { return }
+        let timestamp = Date().timeIntervalSince1970
+        ingestQueue.async { [weak self] in
+            guard let self, self.state.withLock({ $0.generation == generation }) else { return }
+            self.ingest(snapshot: snapshot.representations, fallback: snapshot.fallback,
+                        preserveRichText: settings.preserveRichText, fileURLs: snapshot.fileURLs,
+                        bundleID: bundleID, appName: appName, timestamp: timestamp)
+        }
+    }
+
+    @MainActor
+    static func readSnapshot(from pb: NSPasteboard, rawTypes: [String], settings: ClioSettings, bundleID: String?)
+        -> (representations: [ClipRepresentationInput], fallback: String?, fileURLs: [URL])? {
         var representations: [ClipRepresentationInput] = []
         var fileURLs: [URL] = []
-
-        // Extract file URLs via readObjects when present
-        if rawTypes.contains("public.file-url"),
-           let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
-           !urls.isEmpty {
-            fileURLs = urls
+        var imageOnly = false
+        if rawTypes.contains("public.file-url") {
+            // 微信复制单张消息图片时还会提供临时文件地址。只保存图片，避免回贴时输入框选中路径。
+            let hasWeChatImage = bundleID == WeChatImage.bundleID && rawTypes.contains(where: ClipboardImage.utis.contains)
+            guard settings.captureFiles || (hasWeChatImage && settings.captureImages) else { return nil }
+            fileURLs = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+            imageOnly = hasWeChatImage && WeChatImage.isSingleImage(fileURLs.map(\.path))
+            guard imageOnly ? settings.captureImages : settings.captureFiles else { return nil }
         }
 
         for allowedType in Self.allowedUTIs {
             guard rawTypes.contains(allowedType.rawValue) else { continue }
             let uti = allowedType.rawValue
-            let image = ClipboardImage.formats.first { $0.uti == uti }
-            if !settings.captureImages && image != nil { continue }
+            let isImage = ClipboardImage.utis.contains(uti)
+            if imageOnly && !isImage { continue }
+            if !settings.captureImages && isImage { continue }
             if !settings.preserveRichText && (uti == "public.rtf" || uti == "public.html")
                 && representations.first?.uti == "public.utf8-plain-text" { continue }
             guard let data = pb.data(forType: allowedType), !data.isEmpty else { continue }
@@ -212,15 +234,13 @@ public final class PasteboardMonitor: @unchecked Sendable {
             representations.append(ClipRepresentationInput(uti: uti, data: data))
         }
 
-        let fallback = rawTypes.contains("public.utf8-plain-text") ? nil : pb.string(forType: .string)
-        // 读取大图时剪贴板可能已变化，丢弃跨版本的快照。
-        guard pb.changeCount == currentCount else { return }
-        let timestamp = Date().timeIntervalSince1970
-        ingestQueue.async { [weak self, representations, fileURLs] in
-            guard let self, self.state.withLock({ $0.generation == generation }) else { return }
-            self.ingest(snapshot: representations, fallback: fallback, preserveRichText: settings.preserveRichText,
-                        fileURLs: fileURLs, bundleID: bundleID, appName: appName, timestamp: timestamp)
+        if imageOnly {
+            // 图片过大或读取失败时，只有开启文件记录才保留原文件引用。
+            if representations.isEmpty { return settings.captureFiles ? ([], nil, fileURLs) : nil }
+            return (representations, nil, [])
         }
+        let fallback = rawTypes.contains("public.utf8-plain-text") ? nil : pb.string(forType: .string)
+        return (representations, fallback, fileURLs)
     }
 
     private func ingest(snapshot: [ClipRepresentationInput], fallback: String?, preserveRichText: Bool,

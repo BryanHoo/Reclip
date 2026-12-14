@@ -8,6 +8,78 @@ import Testing
 @Suite("ClipCapture Privacy & Classification Tests")
 struct ClipCaptureTests {
     @MainActor
+    @Test("WeChat attachments and multiple files keep their file URLs")
+    func weChatFiles() throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        for names in [["photo.png"], ["document.pdf"], ["first.png", "second.jpg"]] {
+            let urls = names.map { URL(fileURLWithPath: "/tmp/" + $0) }
+            let items = urls.map { url in
+                let item = NSPasteboardItem()
+                item.setString(url.absoluteString, forType: .fileURL)
+                if names != ["photo.png"] { item.setData(Data([1]), forType: .tiff) }
+                return item
+            }
+            board.clearContents()
+            try #require(board.writeObjects(items))
+            let types = try #require(board.types?.map(\.rawValue))
+            let snapshot = try #require(PasteboardMonitor.readSnapshot(from: board, rawTypes: types,
+                settings: ClioSettings(), bundleID: "com.tencent.xinWeChat"))
+            #expect(snapshot.fileURLs == urls)
+            #expect(PasteboardMonitor.readSnapshot(from: board, rawTypes: types,
+                settings: ClioSettings(captureFiles: false), bundleID: "com.tencent.xinWeChat") == nil)
+        }
+    }
+
+    @MainActor
+    @Test("WeChat message images paste as pixels even when the temporary PNG is gone")
+    func weChatImage() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let db = try DatabaseManager(baseDirectory: dir)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let source = "com.tencent.xinWeChat"
+        let url = dir.appendingPathComponent("expired.png")
+        let gif = try #require(Data(base64Encoded: "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="))
+        let tiff = try #require(NSImage(data: gif)?.tiffRepresentation)
+        let input = NSPasteboardItem()
+        input.setData(tiff, forType: .tiff)
+        input.setString(url.absoluteString, forType: .fileURL)
+        try #require(board.writeObjects([input]))
+
+        let types = try #require(board.types?.map(\.rawValue))
+        let snapshot = try #require(PasteboardMonitor.readSnapshot(from: board, rawTypes: types,
+            settings: ClioSettings(captureFiles: false), bundleID: source))
+        #expect(snapshot.fileURLs.isEmpty)
+        #expect(snapshot.fallback == nil)
+        #expect(snapshot.representations == [.init(uti: "public.tiff", data: tiff)])
+        let result = ContentClassifier.classify(plainText: snapshot.fallback, hasImage: true,
+            imageFormat: "TIFF", fileURLs: snapshot.fileURLs)
+        #expect(result.contentType == .image)
+        #expect(PasteboardMonitor.readSnapshot(from: board, rawTypes: types,
+            settings: ClioSettings(captureImages: false), bundleID: source) == nil)
+        let finder = try #require(PasteboardMonitor.readSnapshot(from: board, rawTypes: types,
+            settings: ClioSettings(), bundleID: "com.apple.finder"))
+        #expect(finder.fileURLs == [url])
+
+        let executor = PasteExecutor(storage: db, monitor: nil)
+        for legacy in [false, true] {
+            let item = try db.upsertClip(NewClipPayload(contentHash: legacy ? "old" : "new",
+                contentType: legacy ? .file : result.contentType, title: result.title,
+                sourceBundleID: source, previewMeta: legacy ? .init(filePaths: [url.path]) : result.previewMeta,
+                representations: legacy ? finder.representations : snapshot.representations)).item
+            let reps = try PasteExecutor.prepareRepresentations(item: item, mode: .originalFormat, storage: db)
+            _ = try executor.writeToPasteboard(board, item: item, mode: .originalFormat, representations: reps)
+            #expect(board.data(forType: .tiff) == tiff)
+            let png = try #require(board.data(forType: .png))
+            #expect(NSBitmapImageRep(data: png)?.pixelsWide == 1)
+            #expect(board.data(forType: .fileURL) == nil)
+            #expect(board.string(forType: .string) == nil)
+        }
+    }
+
+    @MainActor
     @Test("Terminal image paste supplies a readable local file instead of a source link",
           arguments: ["com.mitchellh.ghostty", "com.apple.Terminal", "com.googlecode.iterm2"])
     func terminalImagePaste(target: String) throws {

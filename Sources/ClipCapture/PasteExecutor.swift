@@ -139,18 +139,32 @@ public final class PasteExecutor: @unchecked Sendable {
 
     static func prepareRepresentations(item: ClipItem, mode: PasteMode, storage: any ClipStorageProtocol,
                                        pasteTarget: String? = nil) throws -> [ClipRepresentationInput] {
-        if mode == .plainText || (item.contentType == .file && item.previewMeta.filePaths?.isEmpty == false) {
-            return []
+        if mode == .plainText { return [] }
+        let fromWeChat = item.sourceBundleID == WeChatImage.bundleID
+        var isImage = item.contentType == .image
+        let reps: [ClipRepresentation]
+        if item.contentType == .file, let paths = item.previewMeta.filePaths, !paths.isEmpty {
+            // 旧版把微信图片存为文件。即使临时文件已失效，仍可从历史中取回图片数据。
+            guard fromWeChat, WeChatImage.isSingleImage(paths) else { return [] }
+            reps = try storage.fetchRepresentations(forItemID: item.id).filter { ClipboardImage.utis.contains($0.uti) }
+            if reps.isEmpty { return [] }
+            isImage = true
+        } else {
+            reps = try storage.fetchRepresentations(forItemID: item.id)
         }
-        let reps = try storage.fetchRepresentations(forItemID: item.id)
-        let loaded = try reps.compactMap { rep -> ClipRepresentationInput? in
+        var loaded = try reps.compactMap { rep -> ClipRepresentationInput? in
             guard let data = try storage.loadRepresentationData(rep) else { return nil }
             return ClipRepresentationInput(uti: rep.uti, data: data)
         }
         if loaded.isEmpty && item.plainText == nil { throw CocoaError(.fileReadNoSuchFile) }
-        if item.contentType == .image, let pasteTarget,
+        if isImage, let pasteTarget,
            ["com.mitchellh.ghostty", "com.apple.Terminal", "com.googlecode.iterm2"].contains(pasteTarget) {
             return try terminalImage(loaded)
+        }
+        // 微信通常只提供 TIFF，同时提供 PNG 供网页输入框读取。
+        if fromWeChat, loaded.count == 1, loaded[0].uti == "public.tiff",
+           let png = NSBitmapImageRep(data: loaded[0].data)?.representation(using: .png, properties: [:]) {
+            loaded.insert(.init(uti: "public.png", data: png), at: 0)
         }
         return loaded
     }
@@ -183,7 +197,8 @@ public final class PasteExecutor: @unchecked Sendable {
     func writeToPasteboard(_ pb: NSPasteboard, item: ClipItem, mode: PasteMode,
                            representations: [ClipRepresentationInput]) throws -> Int {
         let marker = NSPasteboard.PasteboardType(ClioConstants.internalSourceUTI)
-        if mode == .originalFormat, item.contentType == .file, let paths = item.previewMeta.filePaths, !paths.isEmpty {
+        if mode == .originalFormat, item.contentType == .file, representations.isEmpty,
+           let paths = item.previewMeta.filePaths, !paths.isEmpty {
             let urls = paths.map { URL(fileURLWithPath: $0) as NSURL }
             pb.clearContents()
             guard pb.writeObjects(urls) else { throw CocoaError(.fileWriteUnknown) }
