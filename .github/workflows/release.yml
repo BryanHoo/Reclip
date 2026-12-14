@@ -45,7 +45,7 @@ jobs:
       - name: Test and build Reclip
         run: |
           ./scripts/run-tests.sh
-          swift test
+          swift test --no-parallel
           # Intel 运行器只用于构建，发布包仍以 ARM64 为目标。
           sed -i '' 's/swift build/swift build --triple arm64-apple-macosx14.0/g' scripts/bundle-app.sh
           ./scripts/bundle-app.sh --release
