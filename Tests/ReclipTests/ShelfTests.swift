@@ -28,6 +28,31 @@ func shelfTargetScreen() {
 @Suite(.serialized)
 @MainActor
 struct ShelfWindowTests {
+    @Test("Reopening the nonactivating shelf follows the active full-screen Space")
+    func shelfSpaceBehavior() async throws {
+        _ = NSApplication.shared
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let db = try DatabaseManager(baseDirectory: dir)
+        let shelf = ShelfWindowController(storage: db, pasteExecutor: PasteExecutor(storage: db, monitor: nil))
+        defer { shelf.isScreenSharingMode = true }
+        let panel = shelf.panel
+        #expect(panel.styleMask.contains(.nonactivatingPanel))
+        #expect(panel.collectionBehavior.contains([.moveToActiveSpace, .canJoinAllApplications, .fullScreenAuxiliary]))
+        #expect(!panel.collectionBehavior.contains(.canJoinAllSpaces))
+        #expect(panel.animationBehavior == .none)
+
+        shelf.toggle()
+        try #require(panel.isVisible && panel.isOnActiveSpace)
+        shelf.toggle()
+        for _ in 0..<50 where panel.isVisible {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try #require(!panel.isVisible)
+        shelf.toggle()
+        #expect(panel.isVisible && panel.isOnActiveSpace)
+    }
+
     @Test("Scrolling past 200 records, refreshing and changing source filters")
     func shelfPages() async throws {
         _ = NSApplication.shared

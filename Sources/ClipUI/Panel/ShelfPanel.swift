@@ -16,13 +16,16 @@ public final class ShelfPanel: NSPanel {
 
         isFloatingPanel = true
         level = .statusBar
+        // 面板会跨桌面复用。每次唤起都移到当前空间，避免沿用上一次全屏窗口的空间。
         collectionBehavior = [
-            .canJoinAllSpaces,
+            .moveToActiveSpace,
             .canJoinAllApplications,
             .fullScreenAuxiliary,
-            .stationary,
+            .transient,
             .ignoresCycle
         ]
+        // 显隐由 ShelfWindowController 动画控制，直贴前 orderOut 需立即生效。
+        animationBehavior = .none
         isOpaque = false
         backgroundColor = .clear
         hasShadow = true

@@ -120,6 +120,10 @@ public final class ShelfWindowController: NSObject {
         setupUI()
         setupPinboardCallbacks()
         setupKeyHandling()
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(activeSpaceDidChange(_:)),
+            name: NSWorkspace.activeSpaceDidChangeNotification, object: nil
+        )
     }
 
     public func setHideFromScreenCapture(_ hide: Bool) {
@@ -554,10 +558,17 @@ public final class ShelfWindowController: NSObject {
 
     // MARK: - Show / Hide / Toggle
 
+    @objc private func activeSpaceDidChange(_ notification: Notification) {
+        // 留在其他空间的非激活面板仍可能持有键盘焦点。
+        if panel.isVisible && !panel.isOnActiveSpace { hideImmediately() }
+    }
+
     public func toggle() {
-        if panel.isVisible {
+        if panel.isVisible && panel.isOnActiveSpace {
             hide(restoreFocus: true)
         } else {
+            // 切换全屏桌面后，旧面板可能仍处于已显示状态。先收起它，再记录新桌面的粘贴目标。
+            if panel.isVisible { hideImmediately() }
             show()
         }
     }
@@ -643,7 +654,7 @@ public final class ShelfWindowController: NSObject {
             Task { @MainActor in
                 guard let self, self.panel.alphaValue < 0.05 else { return }
                 self.panel.orderOut(nil)
-                if restoreFocus && NSApp.isActive {
+                if restoreFocus && NSApp.isActive && self.panel.isOnActiveSpace {
                     self.previousFrontmostApp?.activate()
                 }
             }
