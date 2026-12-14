@@ -47,7 +47,7 @@ jobs:
           ./scripts/run-tests.sh
           swift test --no-parallel
           ./scripts/bundle-app.sh --release
-          lipo -verify_arch arm64 build/Reclip.app/Contents/MacOS/Reclip
+          test "$(lipo -archs build/Reclip.app/Contents/MacOS/Reclip)" = arm64
           # 以应用包声明的版本为准，避免发布标签与安装后的版本不一致。
           version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' build/Reclip.app/Contents/Info.plist)"
           if [[ -n "$RELEASE_TAG" && "${RELEASE_TAG%%-*}" != "v${version}" ]]; then
