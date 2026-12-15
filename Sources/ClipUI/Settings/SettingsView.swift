@@ -16,6 +16,7 @@ final class SettingsViewModel: ObservableObject {
 
     @Published var maxItemCount: Int // 0 = unlimited
     @Published var maxAgeDays: Int   // 0 = forever
+    @Published var maxStorageBytes: Int64 // 0 = unlimited
     @Published var enableOCR: Bool
     @Published var captureImages: Bool
     @Published var captureFiles: Bool
@@ -74,6 +75,7 @@ final class SettingsViewModel: ObservableObject {
         let s = settingsStore.current
         self.maxItemCount = s.retentionPolicy.maxItemCount ?? 0
         self.maxAgeDays = s.retentionPolicy.maxAgeDays ?? 0
+        self.maxStorageBytes = s.retentionPolicy.maxStorageBytes ?? 0
         self.enableOCR = s.enableOCR
         self.captureImages = s.captureImages
         self.captureFiles = s.captureFiles
@@ -102,9 +104,16 @@ final class SettingsViewModel: ObservableObject {
         self.isAccessibilityTrusted = PasteExecutor.isAccessibilityTrusted(prompt: false)
     }
 
+    private var retentionPolicy: RetentionPolicy {
+        RetentionPolicy(
+            maxItemCount: maxItemCount == 0 ? nil : maxItemCount,
+            maxAgeDays: maxAgeDays == 0 ? nil : maxAgeDays,
+            maxStorageBytes: maxStorageBytes > 0 ? maxStorageBytes : nil
+        )
+    }
+
     func saveGeneralSettings() {
-        let count: Int? = maxItemCount == 0 ? nil : maxItemCount
-        let days: Int? = maxAgeDays == 0 ? nil : maxAgeDays
+        let policy = retentionPolicy
         let moveTop = moveToTopOnPaste
         let showFlip = showPasteFlipAnimation
         let delay = Int(pasteDelayMs.rounded())
@@ -112,7 +121,7 @@ final class SettingsViewModel: ObservableObject {
         settingsStore.update { [enableOCR, fetchLinkFavicons, fetchLinkThumbnails, captureImages,
                                 captureFiles, preserveRichText, blockLocalLinkPreviews, defaultPasteAction,
                                 selectFirstOnOpen, wrapTextPreviews] s in
-            s.retentionPolicy = RetentionPolicy(maxItemCount: count, maxAgeDays: days)
+            s.retentionPolicy = policy
             s.captureImages = captureImages
             s.captureFiles = captureFiles
             s.preserveRichText = preserveRichText
@@ -287,14 +296,10 @@ final class SettingsViewModel: ObservableObject {
     }
 
     func runGCNow() {
-        let count: Int? = maxItemCount == 0 ? nil : maxItemCount
-        let days: Int? = maxAgeDays == 0 ? nil : maxAgeDays
+        let policy = retentionPolicy
         maintain("清理") { storage in
-            let report = try storage.runGarbageCollection(
-                policy: RetentionPolicy(maxItemCount: count, maxAgeDays: days),
-                now: Date().timeIntervalSince1970
-            )
-            return "已清理 \(report.deletedItemCount) 条过期记录、\(report.deletedBlobCount) 个孤立大文件"
+            let report = try storage.runGarbageCollection(policy: policy, now: Date().timeIntervalSince1970)
+            return "已清理 \(report.deletedItemCount) 条历史记录、\(report.deletedBlobCount) 个孤立大文件"
         }
     }
 
@@ -870,7 +875,25 @@ struct SettingsView: View {
                     .onChange(of: viewModel.maxAgeDays) { _, _ in viewModel.saveGeneralSettings() }
                 }
 
-                Text("已归档到 Pinboard 看板的条目永久受保护，不会随历史自动清理。")
+                Divider().opacity(0.4)
+
+                HStack {
+                    Text("历史存储上限")
+                        .font(.system(size: 13))
+                    Spacer()
+                    Picker("历史存储上限", selection: $viewModel.maxStorageBytes) {
+                        ForEach([100, 500, 1_000, 2_000, 5_000], id: \.self) { mb in
+                            let bytes = Int64(mb) * 1_000_000
+                            Text(formatBytes(bytes)).tag(bytes)
+                        }
+                        Text("无上限").tag(Int64(0))
+                    }
+                    .labelsHidden()
+                    .frame(width: 130)
+                    .onChange(of: viewModel.maxStorageBytes) { _, _ in viewModel.saveGeneralSettings() }
+                }
+
+                Text("按条目内容大小累计，超限时优先清理最久未复制的条目。Pinboard 看板中的条目不计入上限，也不会被清理。")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
             }
@@ -1407,7 +1430,7 @@ struct SettingsView: View {
             SettingsCard(title: "数据维护", icon: "sparkles", iconColor: Color(red: 0.98, green: 0.45, blue: 0.09)) {
                 HStack(spacing: 10) {
                     Button("刷新统计") { viewModel.refreshStats() }
-                    Button("立即清理过期数据") { viewModel.runGCNow() }
+                    Button("按保留策略立即清理") { viewModel.runGCNow() }
                     Spacer()
                     Button("清空未置顶历史", role: .destructive) { viewModel.clearUnpinnedHistory() }
                 }

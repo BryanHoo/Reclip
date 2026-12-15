@@ -404,6 +404,34 @@ struct ClipStorageTests {
         #expect(shortHits[0].id == r2.item.id)
     }
 
+    @Test("Storage limit keeps the newest history up to the exact byte limit and protects Pinboards")
+    func storageLimit() throws {
+        let (db, dir) = try makeTempDB()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        func insert(_ text: String, size: Int, time: TimeInterval) throws -> ClipItem {
+            try db.upsertClip(NewClipPayload(
+                contentHash: text, contentType: .text, title: text, plainText: text,
+                representations: [.init(uti: "public.utf8-plain-text", data: Data(repeating: 1, count: size))],
+                timestamp: time
+            )).item
+        }
+        let large = ClioConstants.inlineDataThresholdBytes + 1
+        let pinned = try insert("pinned", size: large + 2, time: 5)
+        _ = try db.createPinboard(name: "Keep", itemID: pinned.id)
+        _ = try insert("old", size: 1, time: 1)
+        let middle = try insert("middle", size: large, time: 2)
+        let recent = try insert("recent", size: 3, time: 3)
+        _ = try insert("oversized", size: large + 4, time: 4)
+
+        let policy = RetentionPolicy(maxItemCount: nil, maxAgeDays: nil, maxStorageBytes: Int64(large + 3))
+        let report = try db.runGarbageCollection(policy: policy)
+        #expect(report.deletedItemCount == 2)
+        #expect(report.deletedBlobCount == 1)
+        #expect(try db.fetchHistory().map(\.id) == [pinned.id, recent.id, middle.id])
+        #expect(try db.runGarbageCollection(policy: policy).deletedItemCount == 0)
+    }
+
     @Test("Retention GC protects Pinboard items and cleans orphan blobs")
     func retentionGCProtectsPinboards() throws {
         let (db, dir) = try makeTempDB()

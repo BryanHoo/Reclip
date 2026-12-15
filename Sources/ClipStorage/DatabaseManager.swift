@@ -1158,6 +1158,29 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
                 totalDeletedItems += db.changesCount
             }
 
+            if let maxStorageBytes = policy.maxStorageBytes, maxStorageBytes > 0 {
+                // 按历史列表顺序累计各条目的原始内容大小。单条已超限的内容单独淘汰，
+                // 不占用其他条目的容量和条数配额，避免一次大文件复制清空历史。
+                try db.execute(
+                    sql: """
+                    WITH history AS (
+                        SELECT id, byte_size,
+                               SUM(byte_size) FILTER (WHERE byte_size <= :bytes) OVER (
+                                   ORDER BY last_copied_at DESC, rowid
+                               ) AS retained_bytes
+                        FROM clip_items
+                        WHERE id NOT IN (SELECT DISTINCT item_id FROM pinboard_items)
+                    )
+                    DELETE FROM clip_items
+                    WHERE id IN (
+                        SELECT id FROM history WHERE byte_size > :bytes OR retained_bytes > :bytes
+                    )
+                    """,
+                    arguments: ["bytes": maxStorageBytes]
+                )
+                totalDeletedItems += db.changesCount
+            }
+
             if let maxItemCount = policy.maxItemCount, maxItemCount >= 0 {
                 try db.execute(
                     sql: """
@@ -1165,7 +1188,7 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
                     WHERE id IN (
                         SELECT id FROM clip_items
                         WHERE id NOT IN (SELECT DISTINCT item_id FROM pinboard_items)
-                        ORDER BY last_copied_at DESC
+                        ORDER BY last_copied_at DESC, rowid
                         LIMIT -1 OFFSET ?
                     )
                     """,

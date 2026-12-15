@@ -198,6 +198,39 @@ func cardTextWrapping() throws {
 }
 
 @MainActor
+@Test("New and legacy settings default to 500 MB and manual cleanup uses the saved limit")
+func storageLimitSettings() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let defaults = try #require(UserDefaults(suiteName: dir.lastPathComponent))
+    defer {
+        defaults.removePersistentDomain(forName: dir.lastPathComponent)
+        try? FileManager.default.removeItem(at: dir)
+    }
+    let db = try DatabaseManager(baseDirectory: dir)
+    #expect(SettingsStore(defaults: defaults).current.retentionPolicy.maxStorageBytes == 500_000_000)
+    let legacy = Data(#"{"retentionPolicy":{"maxItemCount":500,"maxAgeDays":7}}"#.utf8)
+    defaults.set(legacy, forKey: "com.clio.settings.v1")
+    let model = SettingsViewModel(settingsStore: SettingsStore(defaults: defaults), storage: db, onDataChanged: {})
+    #expect(model.maxStorageBytes == 500_000_000)
+    model.maxStorageBytes = 4
+    model.saveGeneralSettings()
+
+    let restored = SettingsStore(defaults: defaults)
+    #expect(restored.current.retentionPolicy == RetentionPolicy(maxItemCount: 500, maxAgeDays: 7, maxStorageBytes: 4))
+    let reopened = SettingsViewModel(settingsStore: restored, storage: db, onDataChanged: {})
+    for text in ["old", "new"] {
+        _ = try db.upsertClip(NewClipPayload(contentHash: text, contentType: .text, title: text,
+            plainText: text, representations: [.init(uti: "public.utf8-plain-text", data: Data(text.utf8))]))
+    }
+    reopened.runGCNow()
+    for _ in 0..<100 where reopened.isMaintaining { try await Task.sleep(for: .milliseconds(20)) }
+    #expect(try db.fetchHistory().map(\.title) == ["new"])
+    reopened.maxStorageBytes = 0
+    reopened.saveGeneralSettings()
+    #expect(SettingsStore(defaults: defaults).current.retentionPolicy.maxStorageBytes == nil)
+}
+
+@MainActor
 @Test("Rapid policy changes leave the final duplicate scan and fingerprint rules active")
 func latestDedupScan() async throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

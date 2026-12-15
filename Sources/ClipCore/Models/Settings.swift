@@ -5,13 +5,37 @@ public struct RetentionPolicy: Codable, Sendable, Equatable {
     public var maxItemCount: Int?
     /// Maximum age in days for non-pinned history items. `nil` means keep forever.
     public var maxAgeDays: Int?
+    /// 未加入看板的历史条目内容总字节数上限，nil 表示不限。
+    public var maxStorageBytes: Int64?
 
-    public init(maxItemCount: Int? = 1000, maxAgeDays: Int? = 30) {
+    public init(maxItemCount: Int? = 1000, maxAgeDays: Int? = 30, maxStorageBytes: Int64? = 500_000_000) {
         self.maxItemCount = maxItemCount
         self.maxAgeDays = maxAgeDays
+        self.maxStorageBytes = maxStorageBytes
     }
 
-    public static let `default` = RetentionPolicy(maxItemCount: 1000, maxAgeDays: 30)
+    public static let `default` = RetentionPolicy()
+
+    private enum CodingKeys: CodingKey {
+        case maxItemCount, maxAgeDays, maxStorageBytes
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        maxItemCount = try c.decodeIfPresent(Int.self, forKey: .maxItemCount)
+        maxAgeDays = try c.decodeIfPresent(Int.self, forKey: .maxAgeDays)
+        // 旧配置缺少容量字段时采用默认值，显式保存的 null 则表示用户选择了无上限。
+        maxStorageBytes = c.contains(.maxStorageBytes)
+            ? try c.decodeIfPresent(Int64.self, forKey: .maxStorageBytes)
+            : Self.default.maxStorageBytes
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(maxItemCount, forKey: .maxItemCount)
+        try c.encodeIfPresent(maxAgeDays, forKey: .maxAgeDays)
+        try c.encode(maxStorageBytes, forKey: .maxStorageBytes)
+    }
 }
 
 public enum PauseDuration: Sendable, Equatable {
