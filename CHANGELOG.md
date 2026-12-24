@@ -1,5 +1,9 @@
 # 更新日志
 
+## 未发布
+
+- Reclip 改用独立数据库 `~/Library/Application Support/Reclip/reclip.sqlite`。升级后历史和看板从空库开始，不读取、迁移或删除原 Clio 目录中的数据。
+
 ## [0.7.4](https://github.com/BryanHoo/Reclip/releases/tag/v0.7.4) - 2026-12-15
 
 - 剪贴板历史默认按条目内容大小限制为 500 MB，升级时也会应用此默认值。可在偏好设置中调整上限或选择「无上限」。

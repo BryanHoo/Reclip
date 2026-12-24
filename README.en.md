@@ -68,7 +68,7 @@ Download `Reclip-v<version>-arm64.dmg` from the [latest GitHub release](https://
 
 On the first launch after each boot, Reclip checks GitHub for the latest stable release. You can install it and relaunch in the app. Skip This Version silences automatic reminders only for that version. You can still install a skipped update via Preferences → General → Check for Updates.
 
-If you're upgrading from Clio, Reclip reads your existing local clipboard history and Pinboards. The [changelog](CHANGELOG.md) lists the changes in each release.
+Reclip stores history, Pinboards, and media in `~/Library/Application Support/Reclip/`. When upgrading from Clio or a Reclip version that used the old directory, you start with an empty database. Reclip leaves the old data untouched and does not migrate it automatically. See the [changelog](CHANGELOG.md) for release details.
 
 ## Build from Source
 

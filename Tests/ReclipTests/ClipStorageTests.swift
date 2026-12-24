@@ -38,6 +38,23 @@ struct ClipStorageTests {
         return out as Data
     }
 
+    @Test("Reclip uses its own directory and never opens the legacy Clio database")
+    func independentStorage() throws {
+        #expect(DatabaseManager.defaultBaseDirectory().lastPathComponent == "Reclip")
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // 旧库即使无法打开，也不应阻止新库初始化或被替换。
+        let legacy = dir.appendingPathComponent("clio.sqlite")
+        let original = Data("legacy".utf8)
+        try original.write(to: legacy)
+        let db = try DatabaseManager(baseDirectory: dir)
+        #expect(db.databaseURL.lastPathComponent == "reclip.sqlite")
+        #expect(try db.fetchHistory().isEmpty)
+        #expect(try Data(contentsOf: legacy) == original)
+    }
+
     @Test("Moving a card keeps the source on failure and handles existing membership")
     func movePinboardItem() throws {
         let (db, dir) = try makeTempDB()

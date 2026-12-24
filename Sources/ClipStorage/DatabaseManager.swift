@@ -21,14 +21,13 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
 
     public static func defaultBaseDirectory() -> URL {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        // 沿用原数据目录，改名后仍可读取已有剪贴板历史和看板。
-        return appSupport.appendingPathComponent("Clio", isDirectory: true)
+        return appSupport.appendingPathComponent("Reclip", isDirectory: true)
     }
 
     public init(baseDirectory: URL = DatabaseManager.defaultBaseDirectory()) throws {
         self.baseDirectory = baseDirectory
         try FileManager.default.createDirectory(at: baseDirectory, withIntermediateDirectories: true)
-        self.databaseURL = baseDirectory.appendingPathComponent("clio.sqlite", isDirectory: false)
+        self.databaseURL = baseDirectory.appendingPathComponent("reclip.sqlite", isDirectory: false)
         self.blobStore = try BlobStore(baseDirectory: baseDirectory)
 
         var config = Configuration()
@@ -1243,9 +1242,10 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
         try fm.createDirectory(at: stagingDir, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: stagingDir) }
 
+        // ZIP 内沿用旧文件名以兼容已有备份格式，快照只取自当前 Reclip 数据库。
+        let snapshotDBURL = stagingDir.appendingPathComponent("clio.sqlite")
         // 快照引用的文件在复制完成前不能被删除；耗时的压缩只访问临时目录。
         try mediaLock.withLock {
-            let snapshotDBURL = stagingDir.appendingPathComponent("clio.sqlite")
             try dbPool.writeWithoutTransaction { db in
                 try db.execute(sql: "VACUUM INTO ?", arguments: [snapshotDBURL.path])
             }
@@ -1258,7 +1258,7 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
         }
 
         // 只校验快照，避免哈希计算阻塞新采集；原始文件不完整时不能替换旧备份。
-        let snapshot = try DatabaseQueue(path: stagingDir.appendingPathComponent("clio.sqlite").path)
+        let snapshot = try DatabaseQueue(path: snapshotDBURL.path)
         _ = try Self.validateBackupBlobs(in: stagingDir, database: snapshot)
 
         // 同目录压缩，成功后才替换旧备份。磁盘不足或 ditto 中断时只清理临时文件。
