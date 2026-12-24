@@ -3,6 +3,7 @@ import Foundation
 public struct PreviewMetadata: Codable, Sendable, Equatable {
     public var charCount: Int?
     public var lineCount: Int?
+    public var imageByteSize: Int64?
     public var imageWidth: Int?
     public var imageHeight: Int?
     public var imageFormat: String?

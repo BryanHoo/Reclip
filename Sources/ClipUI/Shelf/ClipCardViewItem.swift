@@ -105,9 +105,8 @@ public final class ClipCardViewItem: NSCollectionViewItem {
     // Image
     private let imageCheckerboard = CheckerboardView()
     private let imagePreviewView = NSImageView()
-    private let imageSizePill = GlassSurfaceView(variant: .regularPill, cornerRadius: 8)
-    private let imageSizeLabel = NSTextField(labelWithString: "")
-    private let ocrBadgeLabel = NSTextField(labelWithString: "OCR")
+    private let imageSizeLabel = NSTextField(wrappingLabelWithString: "")
+
 
     // Color
     private let colorSwatchView = NSView()
@@ -273,24 +272,11 @@ public final class ClipCardViewItem: NSCollectionViewItem {
         imagePreviewView.translatesAutoresizingMaskIntoConstraints = false
         imageCheckerboard.addSubview(imagePreviewView)
 
-        imageCheckerboard.addSubview(imageSizePill)
-
         imageSizeLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
-        imageSizeLabel.textColor = .labelColor
-        imageSizeLabel.alignment = .center
-        imageSizeLabel.lineBreakMode = .byTruncatingMiddle
+        imageSizeLabel.textColor = .secondaryLabelColor
+        imageSizeLabel.maximumNumberOfLines = 2
         imageSizeLabel.translatesAutoresizingMaskIntoConstraints = false
-        imageSizePill.contentContainer.addSubview(imageSizeLabel)
-
-        ocrBadgeLabel.font = .systemFont(ofSize: 9.5, weight: .bold)
-        ocrBadgeLabel.textColor = .white
-        ocrBadgeLabel.alignment = .center
-        ocrBadgeLabel.wantsLayer = true
-        ocrBadgeLabel.layer?.cornerRadius = 5
-        ocrBadgeLabel.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.58).cgColor
-        ocrBadgeLabel.isHidden = true
-        ocrBadgeLabel.translatesAutoresizingMaskIntoConstraints = false
-        imageCheckerboard.addSubview(ocrBadgeLabel)
+        bodyContainer.addSubview(imageSizeLabel)
 
         // 3. Color swatch
         colorSwatchView.wantsLayer = true
@@ -453,7 +439,7 @@ public final class ClipCardViewItem: NSCollectionViewItem {
 
             // Image
             imageCheckerboard.topAnchor.constraint(equalTo: bodyContainer.topAnchor),
-            imageCheckerboard.bottomAnchor.constraint(equalTo: bodyContainer.bottomAnchor),
+            imageCheckerboard.bottomAnchor.constraint(equalTo: imageSizeLabel.topAnchor, constant: -9),
             imageCheckerboard.leadingAnchor.constraint(equalTo: bodyContainer.leadingAnchor),
             imageCheckerboard.trailingAnchor.constraint(equalTo: bodyContainer.trailingAnchor),
 
@@ -462,20 +448,10 @@ public final class ClipCardViewItem: NSCollectionViewItem {
             imagePreviewView.leadingAnchor.constraint(equalTo: imageCheckerboard.leadingAnchor, constant: 2),
             imagePreviewView.trailingAnchor.constraint(equalTo: imageCheckerboard.trailingAnchor, constant: -2),
 
-            imageSizePill.centerXAnchor.constraint(equalTo: imageCheckerboard.centerXAnchor),
-            imageSizePill.leadingAnchor.constraint(greaterThanOrEqualTo: imageCheckerboard.leadingAnchor, constant: 8),
-            imageSizePill.trailingAnchor.constraint(lessThanOrEqualTo: imageCheckerboard.trailingAnchor, constant: -8),
-            imageSizePill.bottomAnchor.constraint(equalTo: imageCheckerboard.bottomAnchor, constant: -8),
-            imageSizePill.heightAnchor.constraint(equalToConstant: 22),
-
-            imageSizeLabel.leadingAnchor.constraint(equalTo: imageSizePill.contentContainer.leadingAnchor, constant: 9),
-            imageSizeLabel.trailingAnchor.constraint(equalTo: imageSizePill.contentContainer.trailingAnchor, constant: -9),
-            imageSizeLabel.centerYAnchor.constraint(equalTo: imageSizePill.contentContainer.centerYAnchor),
-
-            ocrBadgeLabel.trailingAnchor.constraint(equalTo: imageCheckerboard.trailingAnchor, constant: -8),
-            ocrBadgeLabel.bottomAnchor.constraint(equalTo: imageCheckerboard.bottomAnchor, constant: -9),
-            ocrBadgeLabel.widthAnchor.constraint(equalToConstant: 32),
-            ocrBadgeLabel.heightAnchor.constraint(equalToConstant: 17),
+            // 始终预留右下角的快捷键空间，按住 ⌘ 不改变图片和说明的位置。
+            imageSizeLabel.leadingAnchor.constraint(equalTo: bodyContainer.leadingAnchor, constant: 10),
+            imageSizeLabel.trailingAnchor.constraint(equalTo: shortcutPillView.leadingAnchor, constant: -6),
+            imageSizeLabel.bottomAnchor.constraint(equalTo: bodyContainer.bottomAnchor, constant: -11),
 
             // Color
             colorSwatchView.topAnchor.constraint(equalTo: bodyContainer.topAnchor),
@@ -823,8 +799,7 @@ public final class ClipCardViewItem: NSCollectionViewItem {
         imageCheckerboard.isHidden = true
         imagePreviewView.isHidden = true
         imagePreviewView.image = nil
-        imageSizePill.isHidden = true
-        ocrBadgeLabel.isHidden = true
+        imageSizeLabel.isHidden = true
         colorSwatchView.isHidden = true
         fileIconView.isHidden = true
         fileImagePreviewView.isHidden = true
@@ -851,28 +826,19 @@ public final class ClipCardViewItem: NSCollectionViewItem {
         case .image:
             imageCheckerboard.isHidden = false
             imagePreviewView.isHidden = false
-            ocrBadgeLabel.isHidden = (item.ocrText ?? "").isEmpty
-            let knownW = meta.imageWidth ?? 0
-            let knownH = meta.imageHeight ?? 0
-            let sizeStr = item.byteSize > 0
-                ? ByteCountFormatter.string(fromByteCount: item.byteSize, countStyle: .file)
-                : ""
-            imageSizePill.isHidden = false
-            if knownW > 0, knownH > 0 {
-                imageSizeLabel.stringValue = sizeStr.isEmpty ? "\(knownW) × \(knownH)" : "\(knownW) × \(knownH) · \(sizeStr)"
-            } else if !item.title.isEmpty, item.title != "图片" {
-                imageSizeLabel.stringValue = item.title
-            } else {
-                imageSizeLabel.stringValue = sizeStr.isEmpty ? "图片" : sizeStr
+            imageSizeLabel.isHidden = false
+            var details: [String] = []
+            if let width = meta.imageWidth, let height = meta.imageHeight, width > 0, height > 0 {
+                details.append("\(width) × \(height)")
             }
-
+            if let bytes = meta.imageByteSize {
+                details.append(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))
+            }
+            // 旧记录缺失原图信息时不展示缩略图尺寸或所有格式的总字节数。
+            imageSizeLabel.stringValue = details.isEmpty ? item.title : details.joined(separator: " · ")
             loadThumbnail(url: item.thumbnailPath.map { storage.thumbnailURL(for: $0) },
                           fallbackID: item.id, storage: storage) { [weak self] image in
                 self?.imagePreviewView.image = image
-                if knownW <= 0 || knownH <= 0 {
-                    let dimensions = "\(Int(image.size.width)) × \(Int(image.size.height))"
-                    self?.imageSizeLabel.stringValue = sizeStr.isEmpty ? dimensions : "\(dimensions) · \(sizeStr)"
-                }
             }
         case .color:
             colorSwatchView.isHidden = false

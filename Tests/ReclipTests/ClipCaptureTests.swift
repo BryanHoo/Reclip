@@ -8,6 +8,64 @@ import Testing
 @Suite("ClipCapture Privacy & Classification Tests")
 struct ClipCaptureTests {
     @MainActor
+    @Test("Disabling image capture strips embedded images but keeps ordinary formatted text")
+    func embeddedImages() throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        for embedded in [true, false] {
+            board.clearContents()
+            board.setString("正文", forType: .string)
+            board.setString(embedded ? "<img src='data:image/png;base64,AA=='>" : "<b>正文</b>", forType: .html)
+            board.setString(embedded ? #"{\rtf1 {\pict 00}}"# : #"{\rtf1 hello}"#, forType: .rtf)
+            var snapshot = try #require(PasteboardMonitor.readSnapshot(from: board, rawTypes: board.types!.map(\.rawValue),
+                settings: ClioSettings(captureImages: false), bundleID: nil))
+            let omitted = PasteboardMonitor.stripEmbeddedImages(&snapshot.representations, fallback: &snapshot.fallback,
+                hasImageType: false)
+            #expect(omitted == embedded)
+            #expect(snapshot.representations.count == (embedded ? 1 : 3))
+            #expect(snapshot.representations.first?.data == Data("正文".utf8))
+        }
+    }
+
+    @MainActor
+    @Test("PNG and TIFF share one stored image and restore both formats")
+    func compactImages() throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 256, pixelsHigh: 256,
+            bitsPerSample: 8, samplesPerPixel: 3, hasAlpha: false, isPlanar: false, colorSpaceName: .deviceRGB,
+            bytesPerRow: 0, bitsPerPixel: 0))
+        memset(bitmap.bitmapData!, 128, bitmap.bytesPerRow * bitmap.pixelsHigh)
+        let png = try #require(bitmap.representation(using: .png, properties: [:]))
+        let tiff = try #require(bitmap.tiffRepresentation)
+        let compact = try #require(ClipboardImageEncoding.compactPNG(from: tiff))
+        #expect(compact.count < tiff.count)
+        #expect(ClipboardImageEncoding.compactPNG(from: png) == nil)
+        board.setData(png, forType: .png)
+        board.setData(tiff, forType: .tiff)
+        let snapshot = try #require(PasteboardMonitor.readSnapshot(from: board, rawTypes: board.types!.map(\.rawValue),
+            settings: ClioSettings(), bundleID: nil))
+        #expect(snapshot.representations == [.init(uti: "public.png", data: png)])
+        board.clearContents()
+        board.setData(Data([0]), forType: .png)
+        board.setData(tiff, forType: .tiff)
+        let fallback = try #require(PasteboardMonitor.readSnapshot(from: board, rawTypes: board.types!.map(\.rawValue),
+            settings: ClioSettings(), bundleID: nil))
+        #expect(fallback.representations == [.init(uti: "public.tiff", data: tiff)])
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let db = try DatabaseManager(baseDirectory: dir)
+        let item = try db.upsertClip(NewClipPayload(contentHash: "dual", contentType: .image, title: "image",
+            representations: snapshot.representations, imageDataForThumbnail: png)).item
+        let executor = PasteExecutor(storage: db, monitor: nil)
+        _ = try executor.writeToPasteboard(board, item: item, mode: .originalFormat, representations: snapshot.representations)
+        #expect(board.data(forType: .png) == png)
+        let restored = try #require(board.data(forType: .tiff))
+        #expect(NSBitmapImageRep(data: restored)?.pixelsWide == 256)
+    }
+
+    @MainActor
     @Test("WeChat attachments and multiple files keep their file URLs")
     func weChatFiles() throws {
         let board = NSPasteboard.withUniqueName()
@@ -363,6 +421,18 @@ struct ClipCaptureTests {
             #expect(try db.fetchRepresentations(forItemID: item.id).map(\.uti) == ["public.utf8-plain-text"])
         }
 
+        store.update { $0.preserveRichText = true }
+        board.clearContents()
+        board.setString("<p>caption</p><img src='data:image/png;base64,AA=='>", forType: .html)
+        board.setString("data:image/png;base64,AA==", forType: .string)
+        for _ in 0..<40 {
+            if try db.fetchHistory().count > 3 { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let caption = try #require(try db.fetchHistory().first)
+        #expect(caption.plainText == "caption")
+        #expect(try db.fetchRepresentations(forItemID: caption.id).map(\.uti) == ["public.utf8-plain-text"])
+
         store.update { $0.captureImages = true }
         let gif = try #require(Data(base64Encoded: "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="))
         let mixed = NSPasteboardItem()
@@ -371,7 +441,7 @@ struct ClipCaptureTests {
         board.clearContents()
         board.writeObjects([mixed])
         for _ in 0..<40 {
-            if try db.fetchHistory().count > 3 { break }
+            if try db.fetchHistory().count > 4 { break }
             try await Task.sleep(for: .milliseconds(50))
         }
         let captured = try #require(try db.fetchHistory().first)

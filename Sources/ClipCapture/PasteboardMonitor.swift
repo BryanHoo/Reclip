@@ -200,7 +200,9 @@ public final class PasteboardMonitor: @unchecked Sendable {
         ingestQueue.async { [weak self] in
             guard let self, self.state.withLock({ $0.generation == generation }) else { return }
             self.ingest(snapshot: snapshot.representations, fallback: snapshot.fallback,
-                        preserveRichText: settings.preserveRichText, fileURLs: snapshot.fileURLs,
+                        preserveRichText: settings.preserveRichText, captureImages: settings.captureImages,
+                        hasImageType: rawTypes.contains(where: ClipboardImage.utis.contains),
+                        fileURLs: snapshot.fileURLs,
                         bundleID: bundleID, appName: appName, timestamp: timestamp)
         }
     }
@@ -228,9 +230,13 @@ public final class PasteboardMonitor: @unchecked Sendable {
             if !settings.captureImages && isImage { continue }
             if !settings.preserveRichText && (uti == "public.rtf" || uti == "public.html")
                 && representations.first?.uti == "public.utf8-plain-text" { continue }
+            // PNG 排在 TIFF 前面，避免请求来源应用即时生成大幅 TIFF。损坏的 PNG 不阻止回退。
+            if allowedType == .tiff, representations.contains(where: { $0.uti == "public.png" }) { continue }
             guard let data = pb.data(forType: allowedType), !data.isEmpty else { continue }
             guard data.count <= ClioConstants.maxSingleRepresentationBytes else { continue }
 
+            if allowedType == .png, rawTypes.contains("public.tiff"),
+               !ClipboardImageEncoding.isValidPNG(data) { continue }
             representations.append(ClipRepresentationInput(uti: uti, data: data))
         }
 
@@ -243,12 +249,77 @@ public final class PasteboardMonitor: @unchecked Sendable {
         return (representations, fallback, fileURLs)
     }
 
+    // 富文本也可能携带完整图片。在后台检查并提取正文，避免大段 HTML 阻塞主线程。
+    static func stripEmbeddedImages(_ representations: inout [ClipRepresentationInput],
+                                    fallback: inout String?, hasImageType: Bool) -> Bool {
+        var strippedHTML: String?
+        var strippedRTF: Data?
+        representations.removeAll { rep in
+            guard rep.uti == "public.html" || rep.uti == "public.rtf" else { return false }
+            let text = decodeRichText(rep.data)
+            guard containsImage(text, type: .init(rep.uti)) else { return false }
+            if rep.uti == "public.html" { strippedHTML = text } else { strippedRTF = rep.data }
+            return true
+        }
+        // 仅在确实过滤图片时去掉附带的 data URI，独立复制的代码仍按文本处理。
+        guard hasImageType || strippedHTML != nil || strippedRTF != nil else { return false }
+        representations.removeAll {
+            ($0.uti == "public.utf8-plain-text" || $0.uti == "public.url")
+                && !isUsableText(String(decoding: $0.data, as: UTF8.self))
+        }
+        if !isUsableText(fallback), !representations.contains(where: { $0.uti == "public.utf8-plain-text" }) {
+            fallback = representations.first { $0.uti == "public.url" }
+                .flatMap { String(data: $0.data, encoding: .utf8) } ?? htmlBodyText(strippedHTML)
+            if !isUsableText(fallback), let strippedRTF {
+                fallback = NSAttributedString(rtf: strippedRTF, documentAttributes: nil)?.string
+                    .replacingOccurrences(of: "\u{FFFC}", with: "")
+            }
+            if !isUsableText(fallback) { fallback = nil }
+        }
+        return true
+    }
+
+    private static func isUsableText(_ text: String?) -> Bool {
+        let ignored = CharacterSet.whitespacesAndNewlines.union(.controlCharacters)
+            .union(CharacterSet(charactersIn: "\u{FFFC}")) // attachment placeholder
+        guard let value = text?.trimmingCharacters(in: ignored), !value.isEmpty else { return false }
+        let prefix = "data:image/"
+        guard value.prefix(prefix.count).lowercased() == prefix, value.contains(",") else { return true }
+        return URL(string: value, encodingInvalidCharacters: false) == nil
+    }
+
+    private static func decodeRichText(_ data: Data) -> String {
+        if data.starts(with: [0xFE, 0xFF]) || data.starts(with: [0xFF, 0xFE]) {
+            return String(data: data, encoding: .utf16) ?? ""
+        }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    private static func containsImage(_ text: String, type: NSPasteboard.PasteboardType) -> Bool {
+        let bytes = Data(text.lowercased().utf8)
+        let markers = type == .html
+            ? ["<img", "<picture", "<svg", "data:image/"]
+            : ["\\pict", "\\objdata", "\\nextgraphic"]
+        return markers.contains { bytes.range(of: Data($0.utf8)) != nil }
+    }
+
+    private static func htmlBodyText(_ html: String?) -> String? {
+        guard let html,
+              let doc = try? XMLDocument(xmlString: html, options: [.documentTidyHTML, .nodeLoadExternalEntitiesNever]),
+              let nodes = try? doc.nodes(forXPath: "//body//text()[not(ancestor::script or ancestor::style)]") else { return nil }
+        return nodes.compactMap(\.stringValue).joined().trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private func ingest(snapshot: [ClipRepresentationInput], fallback: String?, preserveRichText: Bool,
+                        captureImages: Bool, hasImageType: Bool,
                         fileURLs: [URL], bundleID: String?, appName: String?, timestamp: TimeInterval) {
         var representations = snapshot
-        let rtf = snapshot.first { $0.uti == "public.rtf" }?.data
-        let html = snapshot.first { $0.uti == "public.html" }?.data
-        var plainText = snapshot.first { $0.uti == "public.utf8-plain-text" }
+        var fallback = fallback
+        let omittedImage = !captureImages && Self.stripEmbeddedImages(
+            &representations, fallback: &fallback, hasImageType: hasImageType)
+        let rtf = representations.first { $0.uti == "public.rtf" }?.data
+        let html = representations.first { $0.uti == "public.html" }?.data
+        var plainText = representations.first { $0.uti == "public.utf8-plain-text" }
             .flatMap { String(data: $0.data, encoding: .utf8) } ?? fallback
         // 仅提供富文本的应用也应保留可粘贴的文字。解析 HTML 时不加载外部资源。
         if !preserveRichText {
@@ -279,7 +350,7 @@ public final class PasteboardMonitor: @unchecked Sendable {
 
         guard !representations.isEmpty else { return }
         let image = ClipboardImage.formats.first { format in snapshot.contains { $0.uti == format.uti } }
-        let imageData = snapshot.first { $0.uti == image?.uti }?.data
+        var imageData = snapshot.first { $0.uti == image?.uti }?.data
         let accentHex = AppIconColorExtractor.shared.dominantAccentHex(forBundleID: bundleID)
 
         let classification = ContentClassifier.classify(
@@ -293,7 +364,17 @@ public final class PasteboardMonitor: @unchecked Sendable {
         )
 
         let policy = settingsProvider().deduplicationPolicy
-        let previewMeta = classification.previewMeta
+        var previewMeta = classification.previewMeta
+        if classification.contentType == .image {
+            // 展示复制时的主图大小。仅后台压缩单帧 TIFF，失败或无收益时保留原始数据。
+            previewMeta.imageByteSize = imageData.map { Int64($0.count) }
+            if image?.uti == "public.tiff", let index = representations.firstIndex(where: { $0.uti == image?.uti }),
+               let png = ClipboardImageEncoding.compactPNG(from: representations[index].data) {
+                representations[index] = .init(uti: "public.png", data: png)
+                imageData = png
+                previewMeta.imageFormat = "PNG"
+            }
+        }
 
         let contentHash = computeContentHash(
             contentType: classification.contentType,
@@ -324,7 +405,7 @@ public final class PasteboardMonitor: @unchecked Sendable {
                 if classification.contentType == .image {
                     ocrService?.enqueueOCR(forItemID: result.item.id)
                 }
-                if classification.contentType == .link,
+                if !omittedImage, classification.contentType == .link,
                    let urlString = classification.previewMeta.linkURL,
                    let url = URL(string: urlString) {
                     linkService?.enqueueLinkMetadata(for: result.item, url: url)

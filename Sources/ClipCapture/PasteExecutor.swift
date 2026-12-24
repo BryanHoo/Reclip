@@ -216,6 +216,7 @@ public final class PasteExecutor: @unchecked Sendable {
                     }
                 }
             }
+            ClipboardImageEncoding.offerTIFF(on: prepared)
             prepared.setData(Data([1]), forType: marker)
             pb.clearContents()
             guard pb.writeObjects([prepared]) else { throw CocoaError(.fileWriteUnknown) }

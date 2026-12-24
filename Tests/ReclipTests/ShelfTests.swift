@@ -172,6 +172,33 @@ struct ShelfWindowTests {
 }
 
 @MainActor
+@Test("Image caption shows original bytes and reserves shortcut space on narrow cards")
+func imageCaption() throws {
+    _ = NSApplication.shared
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let db = try DatabaseManager(baseDirectory: dir)
+    var meta = PreviewMetadata(imageWidth: 12000, imageHeight: 10000)
+    meta.imageByteSize = 123456
+    let item = ClipItem(contentHash: "caption", contentType: .image, title: "image", ocrText: "文字",
+                        previewMetaJSON: meta.toJSONString(), byteSize: 9000000)
+    let card = ClipCardViewItem()
+    let view = card.view
+    view.setFrameSize(NSSize(width: 182, height: 230))
+    card.configure(with: item, index: 0, storage: db)
+    view.layoutSubtreeIfNeeded()
+    let labels = descendants(NSTextField.self, in: view)
+    let caption = try #require(labels.first { $0.stringValue.hasPrefix("12000 × 10000") })
+    #expect(caption.stringValue.contains(ByteCountFormatter.string(fromByteCount: 123456, countStyle: .file)))
+    let frame = caption.convert(caption.bounds, to: view)
+    card.setShortcutHintVisible(true)
+    view.layoutSubtreeIfNeeded()
+    let key = try #require(labels.first { $0.stringValue == "⌘1" })
+    #expect(frame.width > 0 && frame.maxX < key.convert(key.bounds, to: view).minX)
+    #expect(frame == caption.convert(caption.bounds, to: view))
+}
+
+@MainActor
 @Test("Long text wraps within the card before truncating the last visible line")
 func cardTextWrapping() throws {
     _ = NSApplication.shared

@@ -1,7 +1,7 @@
 import Foundation
 
 package enum ClipboardImage {
-    // 顺序决定多格式复制时优先使用的图片；保存和回贴仍保留来源应用提供的各个格式。
+    // 顺序决定多格式复制时优先使用的图片，有效 PNG 可替代冗余 TIFF。
     package static let formats: [(uti: String, name: String, ext: String)] = [
         ("public.png", "PNG", "png"),
         ("public.jpeg", "JPEG", "jpg"),
