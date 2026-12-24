@@ -1,6 +1,6 @@
 # 更新日志
 
-## 未发布
+## [0.8.0](https://github.com/BryanHoo/Reclip/releases/tag/v0.8.0) - 2026-12-24
 
 - Reclip 改用独立数据库 `~/Library/Application Support/Reclip/reclip.sqlite`。升级后历史和看板从空库开始，不读取、迁移或删除原 Clio 目录中的数据。
 - 关闭「记录图片」后，过滤含内嵌图片的 HTML、RTF 和图片附带的数据网址，尽量保留正文，跳过相关链接预览请求。
