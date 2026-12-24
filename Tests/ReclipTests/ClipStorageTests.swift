@@ -1,6 +1,7 @@
 import ClipCore
 @testable import ClipCapture
-import ClipStorage
+@testable import ClipStorage
+import GRDB
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -379,6 +380,28 @@ struct ClipStorageTests {
         }
     }
 
+    @Test("Pinyin backfill preserves existing Reclip history and remains searchable on reopen")
+    func pinyinBackfill() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let queue = try DatabaseQueue(path: dir.appendingPathComponent("reclip.sqlite").path)
+        try SchemaMigrations.makeMigrator().migrate(queue, upTo: "v5_consistent_fallback_keys")
+        try queue.write { db in
+            try db.execute(sql: """
+                INSERT INTO clip_items(id, content_hash, content_type, title, created_at, last_copied_at)
+                VALUES ('old', 'old', 'text', '剪贴板', 1, 1)
+                """)
+        }
+        try queue.close()
+        let storage = try DatabaseManager(baseDirectory: dir)
+        #expect(try storage.searchClips(query: "jtb").map(\.id) == ["old"])
+        try storage.updateCustomTitle(itemID: "old", customTitle: "发票")
+        let reopened = try DatabaseManager(baseDirectory: dir)
+        #expect(try reopened.searchClips(query: "jtb").isEmpty)
+        #expect(try reopened.searchClips(query: "fapiao").map(\.id) == ["old"])
+    }
+
     @Test("FTS5 trigram search and short-query fallback including OCR text")
     func fts5SearchAndOCR() throws {
         let (db, dir) = try makeTempDB()
@@ -410,6 +433,12 @@ struct ClipStorageTests {
         #expect(cnHits.count == 1)
         #expect(cnHits[0].id == r1.item.id)
 
+        for query in ["jiantieban", "Jian Tie Ban", "jtb", "jt"] {
+            #expect(try db.searchClips(query: query, sourceApp: "Notes").map(\.id) == [r1.item.id])
+            #expect(try db.searchClips(query: query, sourceApp: "Preview").isEmpty)
+        }
+        #expect(try db.searchClips(query: "bxpz", contentType: .image).map(\.id) == [r2.item.id])
+
         // OCR FTS5 match
         let ocrHits = try db.searchClips(query: "报销凭证", contentType: nil, pinboardID: nil, limit: 10)
         #expect(ocrHits.count == 1)
@@ -419,6 +448,10 @@ struct ClipStorageTests {
         let shortHits = try db.searchClips(query: "发票", contentType: nil, pinboardID: nil, limit: 10)
         #expect(shortHits.count == 1)
         #expect(shortHits[0].id == r2.item.id)
+        try db.updateOCRText(itemID: r2.item.id, ocrText: "剪贴板 jtb")
+        #expect(try db.searchClips(query: "bxpz").isEmpty)
+        #expect(try db.searchClips(query: "jtb", limit: 1, offset: 1).map(\.id) == [r1.item.id])
+        #expect(try db.searchClips(query: "jtb", limit: 1, fromEnd: true).map(\.id) == [r1.item.id])
     }
 
     @Test("Storage limit keeps the newest history up to the exact byte limit and protects Pinboards")

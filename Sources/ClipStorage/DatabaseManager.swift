@@ -33,6 +33,7 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
         var config = Configuration()
         config.foreignKeysEnabled = true
         config.prepareDatabase { db in
+            db.add(function: PinyinSearch.indexFunction)
             try db.execute(sql: "PRAGMA journal_mode = WAL;")
             try db.execute(sql: "PRAGMA synchronous = NORMAL;")
         }
@@ -383,18 +384,24 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
                 filters.append("ci.source_app_name = ?")
                 arguments.append(sourceApp)
             }
+            var matches: [String] = []
             if trimmed.count >= 3 {
-                sql += " JOIN clip_items_fts ON ci.rowid = clip_items_fts.rowid"
-                filters.append("clip_items_fts MATCH ?")
+                // MATCH 独立查询，拼音与原文取并集后再应用筛选、排序和分页。
+                matches.append("ci.rowid IN (SELECT rowid FROM clip_items_fts WHERE clip_items_fts MATCH ?)")
                 arguments.append("\"" + trimmed.replacingOccurrences(of: "\"", with: "\"\"") + "\"")
             } else if !trimmed.isEmpty {
                 // trigram 不索引短词；LIKE 的通配符也必须按用户输入的字面值匹配。
                 let escaped = trimmed.replacingOccurrences(of: "!", with: "!!")
                     .replacingOccurrences(of: "%", with: "!%").replacingOccurrences(of: "_", with: "!_")
                 let fields = ["title", "plain_text", "ocr_text", "source_app_name"]
-                filters.append("(" + fields.map { "ci.\($0) LIKE ? ESCAPE '!'" }.joined(separator: " OR ") + ")")
+                matches = fields.map { "ci.\($0) LIKE ? ESCAPE '!'" }
                 for _ in fields { arguments.append("%\(escaped)%") }
             }
+            if let key = PinyinSearch.query(trimmed) {
+                matches.append("ci.id IN (SELECT item_id FROM clip_pinyin WHERE instr(keys, ?))")
+                arguments.append(key)
+            }
+            if !matches.isEmpty { filters.append("(" + matches.joined(separator: " OR ") + ")") }
             if !filters.isEmpty { sql += " WHERE " + filters.joined(separator: " AND ") }
             // 看板按归档顺序浏览，搜索按复制时间排序。同一时间的条目也要有稳定的分页边界。
             if pinboardID != nil && trimmed.isEmpty {
