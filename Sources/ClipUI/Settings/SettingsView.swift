@@ -44,6 +44,7 @@ final class SettingsViewModel: ObservableObject {
     @Published var loginItemMessage: String? = nil
 
     @Published var isAccessibilityTrusted: Bool = false
+    @Published var statsError: String?
     @Published var stats: StorageStats? = nil
     @Published var statusMessage: String? = nil
     @Published var isMaintaining = false
@@ -268,10 +269,17 @@ final class SettingsViewModel: ObservableObject {
 
     func refreshStats() {
         statsTask?.cancel()
+        statsError = nil
         statsTask = Task { [storage] in
-            let snapshot = await Task.detached { try? storage.storageStats() }.value
+            let worker = Task.detached { try? storage.storageStats() }
+            let snapshot = await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
             guard !Task.isCancelled else { return }
             stats = snapshot
+            if snapshot == nil { statsError = "磁盘统计失败，请刷新重试。" }
         }
     }
 
@@ -1417,14 +1425,35 @@ struct SettingsView: View {
 
     private var storageTab: some View {
         VStack(spacing: 14) {
-            // 4-tile storage metrics grid
-            if let s = viewModel.stats {
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
-                    statTile(title: "总记录", value: "\(s.itemCount)", icon: "doc.on.doc.fill", color: Color(red: 0.18, green: 0.42, blue: 0.90))
-                    statTile(title: "看板数", value: "\(s.pinboardCount)", icon: "pin.fill", color: Color(red: 0.49, green: 0.23, blue: 0.93))
-                    statTile(title: "数据库", value: formatBytes(s.databaseBytes), icon: "cylinder.fill", color: Color(red: 0.09, green: 0.64, blue: 0.29))
-                    statTile(title: "媒体缓存", value: formatBytes(s.blobsBytes + s.thumbnailsBytes), icon: "photo.stack.fill", color: Color(red: 0.98, green: 0.45, blue: 0.09))
+            if let error = viewModel.statsError {
+                Text(error).foregroundStyle(.red)
+            } else if let s = viewModel.stats {
+                SettingsCard(title: "磁盘占用 · \(formatBytes(s.totalBytes))", icon: "internaldrive.fill") {
+                    HStack {
+                        Text("\(s.itemCount) 条记录 · \(s.pinboardCount) 个看板")
+                        Spacer()
+                        Text("按已分配空间统计，共享文件只计一次")
+                    }
+                    .foregroundStyle(.secondary)
+                    HStack(alignment: .top, spacing: 32) {
+                        VStack(spacing: 8) {
+                            storageRow("主库（含内联内容和索引）", s.mainBytes)
+                            storageRow("日志与共享内存（WAL / SHM）", s.logBytes)
+                            storageRow("缩略图", s.thumbnailsBytes)
+                        }
+                        VStack(spacing: 8) {
+                            storageRow("独立图片", s.imageBytes)
+                            storageRow("独立文本", s.textBytes)
+                            storageRow("独立富文本（HTML / RTF）", s.richTextBytes)
+                            storageRow("其他独立文件", s.otherBytes)
+                        }
+                    }
+                    Text("同一文件被多类内容引用，或没有记录引用时，计入其他独立文件。")
+                        .foregroundStyle(.secondary)
                 }
+                .font(.system(size: 12))
+            } else {
+                ProgressView("正在统计磁盘占用…")
             }
 
             SettingsCard(title: "数据维护", icon: "sparkles", iconColor: Color(red: 0.98, green: 0.45, blue: 0.09)) {
@@ -1489,6 +1518,14 @@ struct SettingsView: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(colorScheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.07), lineWidth: 1)
         )
+    }
+
+    private func storageRow(_ title: String, _ bytes: Int64) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Text(bytes == 0 ? "0 KB" : formatBytes(bytes)).monospacedDigit().bold()
+        }
     }
 
     private func formatBytes(_ bytes: Int64) -> String {

@@ -1213,25 +1213,70 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
     }
 
     public func storageStats() throws -> StorageStats {
-        let (itemCount, pinboardCount) = try dbPool.read { db -> (Int, Int) in
+        let (items, boards, references) = try dbPool.read { db in
             let items = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM clip_items") ?? 0
             let boards = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM pinboards") ?? 0
-            return (items, boards)
+            let references = try Row.fetchAll(db, sql: """
+                SELECT DISTINCT blob_hash, uti FROM clip_representations WHERE blob_hash IS NOT NULL
+                """)
+            return (items, boards, references)
         }
 
-        let dbBytes = Self.fileSize(at: databaseURL)
-            + Self.fileSize(at: URL(fileURLWithPath: databaseURL.path + "-wal"))
-            + Self.fileSize(at: URL(fileURLWithPath: databaseURL.path + "-shm"))
-        let blobsBytes = Self.directorySize(at: blobStore.blobsDirectory)
-        let thumbsBytes = Self.directorySize(at: blobStore.thumbnailsDirectory)
+        // 按实际格式归类，跨类别共享的文件仅在「其他」中统计一次。
+        enum Kind { case image, text, richText, other }
+        var kinds: [String: Kind] = [:]
+        for row in references {
+            let hash: String = row["blob_hash"]
+            let uti: String = row["uti"]
+            let kind: Kind = switch uti {
+            case "public.html", "public.rtf": .richText
+            case "public.utf8-plain-text", "public.url": .text
+            default: ClipboardImage.utis.contains(uti) ? .image : .other
+            }
+            kinds[hash] = (kinds[hash] ?? kind) == kind ? kind : .other
+        }
 
-        return StorageStats(
-            itemCount: itemCount,
-            pinboardCount: pinboardCount,
-            databaseBytes: dbBytes,
-            blobsBytes: blobsBytes,
-            thumbnailsBytes: thumbsBytes
-        )
+        // 按文件系统分配块计量，避免重复计算硬链接。历史清理仍按条目逻辑大小执行。
+        var seen = Set<ino_t>()
+        func allocated(_ url: URL) throws -> Int64 {
+            var info = stat()
+            guard lstat(url.path, &info) == 0 else {
+                if errno == ENOENT { return 0 } // 统计期间 WAL 或媒体文件可能被清理
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            guard info.st_mode & S_IFMT == S_IFREG, seen.insert(info.st_ino).inserted else { return 0 }
+            return info.st_blocks * 512
+        }
+
+        var stats = StorageStats(itemCount: items, pinboardCount: boards)
+        stats.mainBytes = try allocated(databaseURL)
+        stats.logBytes = try allocated(URL(fileURLWithPath: databaseURL.path + "-wal"))
+            + allocated(URL(fileURLWithPath: databaseURL.path + "-shm"))
+        let fm = FileManager.default
+        for directory in [blobStore.thumbnailsDirectory, blobStore.blobsDirectory] {
+            var failure: Error?
+            guard let files = fm.enumerator(at: directory, includingPropertiesForKeys: [], errorHandler: { _, error in
+                failure = error
+                return false
+            }) else { throw CocoaError(.fileReadUnknown) }
+            for case let file as URL in files {
+                try Task.checkCancellation()
+                let bytes = try allocated(file)
+                if directory == blobStore.thumbnailsDirectory {
+                    stats.thumbnailsBytes += bytes
+                    continue
+                }
+                let hash = file.deletingPathExtension().lastPathComponent
+                switch kinds[hash] ?? .other {
+                case .image: stats.imageBytes += bytes
+                case .text: stats.textBytes += bytes
+                case .richText: stats.richTextBytes += bytes
+                case .other: stats.otherBytes += bytes
+                }
+            }
+            if let failure { throw failure }
+        }
+        return stats
     }
 
     private static func validateBackupBlobs(in directory: URL, database: DatabaseQueue) throws -> [String] {
@@ -1453,22 +1498,6 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
         let deletedBlobs = try blobStore.deleteBlobs(excluding: referencedBlobs)
         let deletedThumbs = try blobStore.deleteThumbnails(excluding: referencedThumbs)
         return (deletedBlobs, deletedThumbs)
-    }
-
-    private static func fileSize(at url: URL) -> Int64 {
-        (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
-    }
-
-    private static func directorySize(at url: URL) -> Int64 {
-        let fm = FileManager.default
-        guard let enumerator = fm.enumerator(at: url, includingPropertiesForKeys: [.fileSizeKey]) else { return 0 }
-        var total: Int64 = 0
-        for case let fileURL as URL in enumerator {
-            if let size = try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize {
-                total += Int64(size)
-            }
-        }
-        return total
     }
 
     private static func mergeDirectory(from source: URL, to destination: URL) throws {

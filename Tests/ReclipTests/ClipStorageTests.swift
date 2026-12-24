@@ -454,6 +454,26 @@ struct ClipStorageTests {
         #expect(try db.searchClips(query: "jtb", limit: 1, fromEnd: true).map(\.id) == [r1.item.id])
     }
 
+    @Test("Allocated storage counts shared blobs once and separates mixed formats")
+    func allocatedStorage() throws {
+        let (db, dir) = try makeTempDB()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let data = Data(repeating: 42, count: 80000)
+        func insert(_ uti: String, _ id: String) throws {
+            _ = try db.upsertClip(NewClipPayload(contentHash: id, contentType: .text, title: id, plainText: id,
+                representations: [.init(uti: uti, data: data)]))
+        }
+        try insert("public.png", "first")
+        let bytes = try db.storageStats().imageBytes
+        #expect(bytes > 0)
+        try insert("public.png", "second")
+        #expect(try db.storageStats().imageBytes == bytes)
+        try insert("public.html", "third")
+        let stats = try db.storageStats()
+        #expect(stats.otherBytes == bytes && stats.blobsBytes == bytes)
+        #expect(stats.totalBytes == stats.databaseBytes + bytes)
+    }
+
     @Test("Storage limit keeps the newest history up to the exact byte limit and protects Pinboards")
     func storageLimit() throws {
         let (db, dir) = try makeTempDB()
