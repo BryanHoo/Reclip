@@ -114,12 +114,12 @@ let tests: [(name: String, body: () throws -> Void)] = [
         }
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
-        let key = "com.clio.settings.v1"
+        let key = "com.reclip.settings.v1"
         defaults.set(Data(#"{"pasteDelayMilliseconds":150}"#.utf8), forKey: key)
 
         let store = SettingsStore(defaults: defaults)
-        try assertEqual(store.current.pasteDelayMilliseconds, 150, "保留旧版设置")
-        try assertTrue(store.current.showMenuBarIcon, "旧版设置默认显示图标")
+        try assertEqual(store.current.pasteDelayMilliseconds, 150, "保留已保存的粘贴延迟")
+        try assertTrue(store.current.showMenuBarIcon, "缺少图标选项时默认显示")
         store.update { $0.showMenuBarIcon = false }
 
         let reloaded = SettingsStore(defaults: defaults)
@@ -135,10 +135,10 @@ let tests: [(name: String, body: () throws -> Void)] = [
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         try assertTrue(SettingsStore(defaults: defaults).current.showPasteFlipAnimation, "新安装默认开启翻转动画")
-        defaults.set(Data(#"{"pasteDelayMilliseconds":150}"#.utf8), forKey: "com.clio.settings.v1")
+        defaults.set(Data(#"{"pasteDelayMilliseconds":150}"#.utf8), forKey: "com.reclip.settings.v1")
         let store = SettingsStore(defaults: defaults)
-        try assertTrue(store.current.showPasteFlipAnimation, "旧版设置默认开启翻转动画")
-        try assertEqual(store.current.pasteDelayMilliseconds, 150, "保留旧版粘贴延迟")
+        try assertTrue(store.current.showPasteFlipAnimation, "缺少动画选项时默认开启翻转动画")
+        try assertEqual(store.current.pasteDelayMilliseconds, 150, "保留已保存的粘贴延迟")
         store.update { $0.showPasteFlipAnimation = false }
 
         let reloaded = SettingsStore(defaults: defaults)
@@ -156,7 +156,7 @@ let tests: [(name: String, body: () throws -> Void)] = [
         let fresh = SettingsStore(defaults: defaults).current
         try assertTrue(fresh.enableOCR && !fresh.fetchLinkFavicons && !fresh.fetchLinkThumbnails)
         try assertTrue(fresh.wrapTextPreviews, "文本预览默认自动换行")
-        defaults.set(Data(#"{"pasteDelayMilliseconds":150}"#.utf8), forKey: "com.clio.settings.v1")
+        defaults.set(Data(#"{"pasteDelayMilliseconds":150}"#.utf8), forKey: "com.reclip.settings.v1")
         let store = SettingsStore(defaults: defaults)
         try assertEqual(store.current, ClioSettings(pasteDelayMilliseconds: 150))
         store.update {
@@ -497,7 +497,8 @@ let tests: [(name: String, body: () throws -> Void)] = [
         let stats = try db1.storageStats()
         try assertEqual(stats.itemCount, 1)
         try assertEqual(stats.pinboardCount, 1)
-        try assertTrue(stats.blobsBytes >= 72 * 1024, "Expected blobsBytes >= 72KB")
+        try assertEqual(item.byteSize, Int64(bigBlob.count))
+        try assertTrue(stats.textBytes > 0 && stats.textBytes < item.byteSize, "Expected compressed text on disk")
 
         try Data("old backup".utf8).write(to: zipURL)
         try db1.exportBackup(to: zipURL)

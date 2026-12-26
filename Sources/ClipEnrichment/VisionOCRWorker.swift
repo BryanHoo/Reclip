@@ -7,7 +7,7 @@ import Vision
 public final class VisionOCRWorker: OCRServiceProtocol, @unchecked Sendable {
     private let storage: any ClipStorageProtocol
     private let settingsStore: SettingsStore
-    private let queue = DispatchQueue(label: "com.clio.enrichment.ocr", qos: .utility, autoreleaseFrequency: .workItem)
+    private let queue = DispatchQueue(label: "com.reclip.enrichment.ocr", qos: .utility, autoreleaseFrequency: .workItem)
     public var onOCRCompleted: (@Sendable (String, String) -> Void)?
 
     public init(storage: any ClipStorageProtocol, settingsStore: SettingsStore = SettingsStore()) {

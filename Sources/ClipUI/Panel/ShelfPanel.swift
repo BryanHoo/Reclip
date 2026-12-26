@@ -1,12 +1,17 @@
 import AppKit
 
 public final class ShelfPanel: NSPanel {
+    // 卡片台和提示浮窗都只跟随当前空间，允许出现在其他应用的全屏窗口之上。
+    static let spaceBehavior: NSWindow.CollectionBehavior = [
+        .moveToActiveSpace, .canJoinAllApplications, .fullScreenAuxiliary, .transient, .ignoresCycle
+    ]
+
     public var onKeyDown: ((NSEvent) -> Bool)?
     public var onFlagsChanged: ((NSEvent.ModifierFlags) -> Void)?
 
     private var lastHandledKeyTimestamp: TimeInterval = -1
 
-    public init(contentRect: NSRect) {
+    public init(contentRect: NSRect, sharingType: NSWindow.SharingType = .none) {
         super.init(
             contentRect: contentRect,
             styleMask: [.nonactivatingPanel, .borderless, .fullSizeContentView],
@@ -15,15 +20,7 @@ public final class ShelfPanel: NSPanel {
         )
 
         isFloatingPanel = true
-        level = .statusBar
-        // 面板会跨桌面复用。每次唤起都移到当前空间，避免沿用上一次全屏窗口的空间。
-        collectionBehavior = [
-            .moveToActiveSpace,
-            .canJoinAllApplications,
-            .fullScreenAuxiliary,
-            .transient,
-            .ignoresCycle
-        ]
+        applySpaceConfiguration()
         // 显隐由 ShelfWindowController 动画控制，直贴前 orderOut 需立即生效。
         animationBehavior = .none
         isOpaque = false
@@ -32,8 +29,12 @@ public final class ShelfPanel: NSPanel {
         hidesOnDeactivate = false
         isMovable = false
         isReleasedWhenClosed = false
-        // Hide shelf from screen recording and screen sharing
-        sharingType = .none
+        self.sharingType = sharingType
+    }
+
+    func applySpaceConfiguration() {
+        level = .statusBar
+        collectionBehavior = Self.spaceBehavior
     }
 
     public override var canBecomeKey: Bool { true }

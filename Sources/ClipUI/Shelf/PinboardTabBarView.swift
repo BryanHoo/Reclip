@@ -3,8 +3,8 @@ import ClipCore
 import Foundation
 
 public enum ClioDragType {
-    public static let itemID = NSPasteboard.PasteboardType("com.clio.drag.item-id")
-    public static let pinboardID = NSPasteboard.PasteboardType("com.clio.drag.pinboard-id")
+    public static let itemID = NSPasteboard.PasteboardType("com.reclip.drag.item-id")
+    public static let pinboardID = NSPasteboard.PasteboardType("com.reclip.drag.pinboard-id")
 }
 
 // MARK: - Pinboard Popover Editor (Native Paste-style inline popover with visual color dots)

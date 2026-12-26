@@ -31,8 +31,8 @@ public final class PasteboardMonitor: @unchecked Sendable {
     private let linkService: (any LinkMetadataServiceProtocol)?
     private let settingsProvider: @Sendable () -> ClioSettings
 
-    private let pollQueue = DispatchQueue(label: "com.clio.pasteboard.poll", qos: .utility)
-    private let ingestQueue = DispatchQueue(label: "com.clio.pasteboard.ingest", qos: .utility, autoreleaseFrequency: .workItem)
+    private let pollQueue = DispatchQueue(label: "com.reclip.pasteboard.poll", qos: .utility)
+    private let ingestQueue = DispatchQueue(label: "com.reclip.pasteboard.ingest", qos: .utility, autoreleaseFrequency: .workItem)
 
     @MainActor private var timer: DispatchSourceTimer?
     @MainActor private var resumeTimer: Timer?

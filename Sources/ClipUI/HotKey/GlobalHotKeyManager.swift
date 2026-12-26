@@ -1,8 +1,11 @@
 import Carbon.HIToolbox
+import ClipCore
 import Foundation
+import os
 
 @MainActor
 public final class GlobalHotKeyManager {
+    private static let logger = Logger(subsystem: ClioConstants.bundleIdentifier, category: "HotKey")
     nonisolated(unsafe) private var hotKeyRef: EventHotKeyRef?
     nonisolated(unsafe) private var eventHandlerRef: EventHandlerRef?
     private var onTrigger: (@MainActor () -> Void)?
@@ -30,7 +33,6 @@ public final class GlobalHotKeyManager {
         handler: @escaping @MainActor () -> Void
     ) -> Bool {
         unregister()
-        self.onTrigger = handler
 
         var eventSpec = EventTypeSpec(
             eventClass: OSType(kEventClassKeyboard),
@@ -70,7 +72,10 @@ public final class GlobalHotKeyManager {
             &eventHandlerRef
         )
 
-        guard installStatus == noErr else { return false }
+        guard installStatus == noErr else {
+            Self.logger.error("InstallEventHandler 失败，OSStatus \(installStatus)")
+            return false
+        }
 
         let hkID = EventHotKeyID(signature: Self.signature, id: Self.hotKeyID)
         let regStatus = RegisterEventHotKey(
@@ -81,7 +86,14 @@ public final class GlobalHotKeyManager {
             0,
             &hotKeyRef
         )
-        return regStatus == noErr
+        guard regStatus == noErr else {
+            Self.logger.error("RegisterEventHotKey 失败，keyCode \(keyCode)，modifiers \(modifiers)，OSStatus \(regStatus)")
+            // 注册失败时一并移除事件处理器，避免继续拦截其他热键。
+            unregister()
+            return false
+        }
+        onTrigger = handler
+        return true
     }
 
     public func unregister() {

@@ -24,7 +24,7 @@ func shelfTargetScreen() {
     #expect(ShelfWindowController.screenIndex(for: CGRect(x: 2000, y: 20, width: 900, height: 800), screens: screens) == nil)
 }
 
-// 打开真实面板会影响同一进程中离屏列表的滚动回调，这两个界面测试需要分开运行。
+// 打开真实面板会影响同一进程中离屏列表的滚动回调，这些界面测试需要分开运行。
 @Suite(.serialized)
 @MainActor
 struct ShelfWindowTests {
@@ -169,6 +169,72 @@ struct ShelfWindowTests {
         menu.performActionForItem(at: try #require(menu.items.firstIndex { $0.title == "打开 Reclip" }))
         #expect(shelf.isVisible)
     }
+
+    @Test("Wake and display changes recover the shelf without opening history during screen sharing")
+    func shelfDisplayRecovery() throws {
+        _ = NSApplication.shared
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let db = try DatabaseManager(baseDirectory: dir)
+        let shelf = ShelfWindowController(storage: db, pasteExecutor: PasteExecutor(storage: db, monitor: nil))
+        defer { shelf.isScreenSharingMode = true }
+        let original = shelf.panel
+        let root = try #require(original.contentView)
+        shelf.isScreenSharingMode = true
+        NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.didWakeNotification, object: NSWorkspace.shared)
+        shelf.toggle()
+        #expect(!shelf.isVisible)
+        shelf.isScreenSharingMode = false
+        shelf.toggle()
+        let awake = shelf.panel
+        #expect(awake !== original)
+        #expect(awake.sharingType == .none)
+        #expect(awake.contentView === root)
+        #expect(awake.isVisible && awake.isOnActiveSpace)
+
+        // 模拟显示器重配时系统改变窗口层级，已打开的面板应继续可用。
+        awake.level = .normal
+        NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: NSApp)
+        #expect(shelf.panel.level == .statusBar)
+        #expect(shelf.isVisible)
+        shelf.isScreenSharingMode = true
+        NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: NSApp)
+        shelf.setHideFromScreenCapture(false)
+        shelf.isScreenSharingMode = false
+        shelf.show()
+        #expect(shelf.panel !== awake)
+        #expect(shelf.panel.sharingType == .readOnly)
+        let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command],
+            timestamp: 1, windowNumber: shelf.panel.windowNumber, context: nil, characters: "f",
+            charactersIgnoringModifiers: "f", isARepeat: false, keyCode: UInt16(ShelfKeyRouter.kVK_F)))
+        #expect(shelf.panel.performKeyEquivalent(with: event))
+        #expect(descendants(NSSearchField.self, in: root).first?.currentEditor() != nil)
+    }
+
+    @Test("Toast follows the active Space and a new message replaces the previous one")
+    func toastSpaceBehavior() async throws {
+        let app = NSApplication.shared
+        func showToast() throws -> NSWindow {
+            let text = UUID().uuidString
+            ToastHUD.shared.show(message: text, duration: 0.1)
+            return try #require(app.windows.first { window in
+                guard window.isVisible, let view = window.contentView else { return false }
+                return descendants(NSTextField.self, in: view).contains { $0.stringValue == text }
+            })
+        }
+        let first = try showToast()
+        let second = try showToast()
+        defer { second.orderOut(nil) }
+        #expect(first === second || !first.isVisible)
+        #expect(second.isOnActiveSpace)
+        #expect(second.collectionBehavior.contains([.moveToActiveSpace, .fullScreenAuxiliary]))
+        #expect(!second.collectionBehavior.contains(.canJoinAllSpaces))
+        #expect(second.sharingType == .none)
+        for _ in 0..<60 where second.isVisible {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(!second.isVisible)
+    }
 }
 
 @MainActor
@@ -224,8 +290,34 @@ func cardTextWrapping() throws {
     #expect(preview.frame.height < 2 * font.pointSize)
 }
 
+@Test("Reclip starts with defaults and leaves Clio settings and update reminders untouched")
+func independentPreferences() throws {
+    let suite = "ReclipTests.\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+
+    // 把旧键放入隔离的测试域，确保即使旧值可见，也不会回退读取或覆盖它们。
+    let old = Data(#"{"showMenuBarIcon":false,"fetchLinkThumbnails":true}"#.utf8)
+    defaults.set(old, forKey: "com.clio.settings.v1")
+    defaults.set("first", forKey: "com.clio.updates.lastBoot")
+    defaults.set("1.0", forKey: "com.clio.updates.ignoredVersion")
+
+    let store = SettingsStore(defaults: defaults)
+    let reminders = UpdateReminders(defaults: defaults)
+    #expect(store.current == ClioSettings())
+    #expect(reminders.ignoredVersion == nil)
+    #expect(reminders.beginAutomaticCheck(bootID: "first"))
+    store.update { $0.captureImages = false }
+    reminders.ignoredVersion = "2.0"
+    #expect(reminders.beginAutomaticCheck(bootID: "second"))
+    #expect(SettingsStore(defaults: defaults).current == ClioSettings(captureImages: false))
+    #expect(defaults.data(forKey: "com.clio.settings.v1") == old)
+    #expect(defaults.string(forKey: "com.clio.updates.lastBoot") == "first")
+    #expect(defaults.string(forKey: "com.clio.updates.ignoredVersion") == "1.0")
+}
+
 @MainActor
-@Test("New and legacy settings default to 500 MB and manual cleanup uses the saved limit")
+@Test("New and partial Reclip settings default to 500 MB and manual cleanup uses the saved limit")
 func storageLimitSettings() async throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     let defaults = try #require(UserDefaults(suiteName: dir.lastPathComponent))
@@ -235,8 +327,8 @@ func storageLimitSettings() async throws {
     }
     let db = try DatabaseManager(baseDirectory: dir)
     #expect(SettingsStore(defaults: defaults).current.retentionPolicy.maxStorageBytes == 500_000_000)
-    let legacy = Data(#"{"retentionPolicy":{"maxItemCount":500,"maxAgeDays":7}}"#.utf8)
-    defaults.set(legacy, forKey: "com.clio.settings.v1")
+    let partial = Data(#"{"retentionPolicy":{"maxItemCount":500,"maxAgeDays":7}}"#.utf8)
+    defaults.set(partial, forKey: "com.reclip.settings.v1")
     let model = SettingsViewModel(settingsStore: SettingsStore(defaults: defaults), storage: db, onDataChanged: {})
     #expect(model.maxStorageBytes == 500_000_000)
     model.maxStorageBytes = 4

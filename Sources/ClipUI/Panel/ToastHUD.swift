@@ -5,13 +5,10 @@ public final class ToastHUD {
     public static let shared = ToastHUD()
 
     private var panel: NSPanel?
-    private var dismissWorkItem: DispatchWorkItem?
 
     private init() {}
 
     public func show(message: String, duration: TimeInterval = 2.4) {
-        dismissWorkItem?.cancel()
-
         let screen = NSScreen.screens.first(where: { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) })
             ?? NSScreen.main
             ?? NSScreen.screens.first
@@ -26,27 +23,23 @@ public final class ToastHUD {
         let originY = screen.visibleFrame.minY + 60
         let frame = NSRect(x: originX, y: originY, width: width, height: height)
 
-        let hudPanel: NSPanel
-        if let existing = panel {
-            hudPanel = existing
-            hudPanel.setFrame(frame, display: true)
-        } else {
-            hudPanel = NSPanel(
-                contentRect: frame,
-                styleMask: [.nonactivatingPanel, .borderless],
-                backing: .buffered,
-                defer: false
-            )
-            hudPanel.isFloatingPanel = true
-            hudPanel.level = .statusBar
-            hudPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
-            hudPanel.isOpaque = false
-            hudPanel.backgroundColor = .clear
-            hudPanel.hasShadow = true
-            hudPanel.ignoresMouseEvents = true
-            hudPanel.sharingType = .none
-            panel = hudPanel
-        }
+        // 每条提示用独立窗口，避免沿用唤醒前的空间，也让上一条的淡出动画只影响旧窗口。
+        panel?.orderOut(nil)
+        let hudPanel = NSPanel(
+            contentRect: frame,
+            styleMask: [.nonactivatingPanel, .borderless],
+            backing: .buffered,
+            defer: false
+        )
+        hudPanel.isFloatingPanel = true
+        hudPanel.level = .statusBar
+        hudPanel.collectionBehavior = ShelfPanel.spaceBehavior
+        hudPanel.isOpaque = false
+        hudPanel.backgroundColor = .clear
+        hudPanel.hasShadow = true
+        hudPanel.ignoresMouseEvents = true
+        hudPanel.sharingType = .none
+        panel = hudPanel
 
         let visualEffect = NSVisualEffectView(frame: NSRect(origin: .zero, size: frame.size))
         visualEffect.material = .hudWindow
@@ -79,18 +72,17 @@ public final class ToastHUD {
             hudPanel.animator().alphaValue = 1
         }
 
-        let workItem = DispatchWorkItem { [weak self] in
-            guard let self, let panel = self.panel else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak hudPanel] in
+            guard let hudPanel, hudPanel.isVisible else { return }
             NSAnimationContext.runAnimationGroup({ ctx in
                 ctx.duration = 0.25
-                panel.animator().alphaValue = 0
+                hudPanel.animator().alphaValue = 0
             }, completionHandler: {
                 Task { @MainActor in
-                    panel.orderOut(nil)
+                    hudPanel.orderOut(nil)
+                    if self.panel === hudPanel { self.panel = nil }
                 }
             })
         }
-        dismissWorkItem = workItem
-        DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: workItem)
     }
 }

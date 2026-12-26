@@ -41,7 +41,7 @@ Reclip is an independently maintained open-source fork.
 
 Before sharing your screen, turn on Screen Sharing Mode in the menu bar. Reclip immediately closes the shelf and Quick Look preview and blocks access to history from the menu and keyboard shortcut. Clipboard capture continues according to your settings. Turn the mode off or restart Reclip to restore access.
 
-Website icons and link thumbnails are off by default. Upgrades preserve saved preferences. If you enable either option in Capture settings, Reclip visits newly copied URLs, including query parameters, to fetch page titles. It may also contact other sites hosting the images. By default, Reclip skips addresses identified as local or private.
+Website icons and link thumbnails are off by default. If you enable either option in Capture settings, Reclip visits newly copied URLs, including query parameters, to fetch page titles. It may also contact other sites hosting the images. By default, Reclip skips addresses identified as local or private.
 
 History, Pinboards, and search results load as you scroll. Choose More → Filter by Source App to combine an app filter with content types and keywords. Opening the shelf returns to History and clears search and filters. History cards show the copy time and source app. On the Finder desktop, Reclip copies without pasting. Direct paste remains available in folder windows and text fields.
 
@@ -64,6 +64,8 @@ History, Pinboards, and search results load as you scroll. Choose More → Filte
 | `Esc` | Close Quick Look → Clear search → Hide shelf |
 
 ## Download & Install (macOS 14.0+, Apple Silicon)
+
+**Export a ZIP backup before upgrading from 0.8.0 or earlier.** Reclip now stores preferences in `~/Library/Preferences/com.reclip.app.plist`. It never reads, migrates, or modifies the preferences previously shared with Clio. On first launch with the new identifier, Reclip applies the default limits of 1,000 items, 30 days, and 500 MB to unpinned history. Reconfigure your ignored apps, capture options, and shortcut, then check Accessibility and Launch at Login.
 
 Download `Reclip-v<version>-arm64.dmg` from the [latest GitHub release](https://github.com/BryanHoo/Reclip/releases/latest). Open the disk image, drag **Reclip.app** into **Applications**, then launch it from there. If your old version lacks Check for Updates, quit Reclip before replacing it manually.
 

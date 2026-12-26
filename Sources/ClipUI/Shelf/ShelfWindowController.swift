@@ -3,6 +3,7 @@ import Carbon.HIToolbox
 import ClipCapture
 import ClipCore
 import Foundation
+import os
 import QuartzCore
 
 /// Supports native trackpad horizontal inertia AND translates standard vertical mouse-wheel scrolling to horizontal.
@@ -42,7 +43,10 @@ public final class ShelfWindowController: NSObject {
         }
     }
 
-    let panel: ShelfPanel
+    private static let logger = Logger(subsystem: ClioConstants.bundleIdentifier, category: "Shelf")
+    private(set) var panel: ShelfPanel
+    private var needsPanelRebuild = false
+    private var sharingType: NSWindow.SharingType = .none
     private let shelfGlass = GlassSurfaceView(variant: .shelfClear, cornerRadius: 24)
     private let toolbarGlassHost = GlassContainerHost(spacing: 8)
     private let topBarView = NSView()
@@ -124,10 +128,21 @@ public final class ShelfWindowController: NSObject {
             self, selector: #selector(activeSpaceDidChange(_:)),
             name: NSWorkspace.activeSpaceDidChangeNotification, object: nil
         )
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(displayDidChange(_:)),
+            name: NSWorkspace.didWakeNotification, object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(displayDidChange(_:)),
+            name: NSApplication.didChangeScreenParametersNotification, object: nil
+        )
     }
 
     public func setHideFromScreenCapture(_ hide: Bool) {
-        panel.sharingType = hide ? .none : .readOnly
+        sharingType = hide ? .none : .readOnly
+        panel.sharingType = sharingType
+        // 部分系统无法将现有窗口从 .none 切回 .readOnly，下次呼出时直接用目标值创建。
+        if panel.sharingType != sharingType { needsPanelRebuild = true }
     }
 
     private func setupUI() {
@@ -563,6 +578,32 @@ public final class ShelfWindowController: NSObject {
         if panel.isVisible && !panel.isOnActiveSpace { hideImmediately() }
     }
 
+    @objc private func displayDidChange(_ notification: Notification) {
+        // 唤醒或插拔显示器时可能暂时没有可用屏幕。此时不主动展示历史，等用户再次呼出。
+        guard panel.isVisible, panel.isOnActiveSpace, let frame = shelfFrame else {
+            if panel.isVisible { hideImmediately() }
+            needsPanelRebuild = true
+            return
+        }
+        panel.applySpaceConfiguration()
+        panel.setFrame(frame, display: true)
+    }
+
+    private func rebuildPanel(frame: NSRect) {
+        // 只更换与系统空间绑定的窗口，复用列表、搜索框和已有的视图约束。
+        let old = panel
+        old.onKeyDown = nil
+        old.onFlagsChanged = nil
+        old.orderOut(nil)
+        let content = old.contentView
+        old.contentView = nil
+        old.close()
+        panel = ShelfPanel(contentRect: frame, sharingType: sharingType)
+        panel.contentView = content
+        setupKeyHandling()
+        needsPanelRebuild = false
+    }
+
     public func toggle() {
         if panel.isVisible && panel.isOnActiveSpace {
             hide(restoreFocus: true)
@@ -573,31 +614,45 @@ public final class ShelfWindowController: NSObject {
         }
     }
 
-    public func show() {
-        guard !isScreenSharingMode else { return }
-        let front = NSWorkspace.shared.frontmostApplication
-        previousFrontmostApp = front?.bundleIdentifier == Bundle.main.bundleIdentifier ? nil : front
-
-        prepareForOpen()
-        let screen = targetScreen(for: previousFrontmostApp)
-        let finalFrame = NSRect(
+    private var shelfFrame: NSRect? {
+        guard let screen = targetScreen(for: previousFrontmostApp) else { return nil }
+        return NSRect(
             x: screen.frame.minX + floatingInset,
             y: screen.frame.minY + floatingInset,
             width: screen.frame.width - floatingInset * 2,
             height: panelHeight
         )
-        let startFrame = NSRect(
-            x: finalFrame.minX,
-            y: finalFrame.minY - 24,
-            width: finalFrame.width,
-            height: finalFrame.height
-        )
+    }
 
-        panel.setFrame(startFrame, display: false)
+    public func show() {
+        guard !isScreenSharingMode else { return }
+        let front = NSWorkspace.shared.frontmostApplication
+        previousFrontmostApp = front?.bundleIdentifier == Bundle.main.bundleIdentifier ? nil : front
+        guard let finalFrame = shelfFrame else { return }
+        let startFrame = finalFrame.offsetBy(dx: 0, dy: -24)
+        prepareForOpen()
+        if needsPanelRebuild {
+            rebuildPanel(frame: startFrame)
+        } else {
+            panel.applySpaceConfiguration()
+            panel.setFrame(startFrame, display: false)
+        }
+
+        // 先确认面板已进入当前空间，再接收键盘事件。激活整个应用会切回设置窗口所在的桌面。
         panel.alphaValue = 0
-
-        // 非激活面板可以独立接收键盘事件；激活整个应用会让系统切回设置窗口所在的桌面。
-        panel.makeKeyAndOrderFront(nil)
+        panel.orderFrontRegardless()
+        if !panel.isOnActiveSpace {
+            Self.logger.warning("卡片台未进入当前空间，重新创建窗口")
+            rebuildPanel(frame: startFrame)
+            panel.alphaValue = 0
+            panel.orderFrontRegardless()
+            guard panel.isOnActiveSpace else {
+                Self.logger.error("重建后卡片台仍未进入当前空间")
+                hideImmediately()
+                return
+            }
+        }
+        panel.makeKey()
         panel.makeFirstResponder(collectionView)
 
         NSAnimationContext.runAnimationGroup { ctx in
@@ -637,7 +692,8 @@ public final class ShelfWindowController: NSObject {
         isCommandHeld = false
         guard panel.isVisible else { return }
 
-        let currentFrame = panel.frame
+        let hidingPanel = panel
+        let currentFrame = hidingPanel.frame
         let endFrame = NSRect(
             x: currentFrame.minX,
             y: currentFrame.minY - 18,
@@ -652,7 +708,7 @@ public final class ShelfWindowController: NSObject {
             panel.animator().alphaValue = 0
         }, completionHandler: { [weak self] in
             Task { @MainActor in
-                guard let self, self.panel.alphaValue < 0.05 else { return }
+                guard let self, self.panel === hidingPanel, hidingPanel.alphaValue < 0.05 else { return }
                 self.panel.orderOut(nil)
                 if restoreFocus && NSApp.isActive && self.panel.isOnActiveSpace {
                     self.previousFrontmostApp?.activate()
@@ -1403,7 +1459,7 @@ public final class ShelfWindowController: NSObject {
 
     // MARK: - Screen & Event Monitors
 
-    private func targetScreen(for app: NSRunningApplication?) -> NSScreen {
+    private func targetScreen(for app: NSRunningApplication?) -> NSScreen? {
         let screens = NSScreen.screens
         // 快捷键操作时鼠标可能停在另一台显示器。只在多屏时查询前台应用最靠前的普通窗口。
         if screens.count > 1, let app,
@@ -1421,7 +1477,7 @@ public final class ShelfWindowController: NSObject {
         let mouseLocation = NSEvent.mouseLocation
         return screens.first(where: { NSMouseInRect(mouseLocation, $0.frame, false) })
             ?? NSScreen.main
-            ?? screens[0]
+            ?? screens.first
     }
 
     static func screenIndex(for window: CGRect, screens: [CGRect]) -> Int? {

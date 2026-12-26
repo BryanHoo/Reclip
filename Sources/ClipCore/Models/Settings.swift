@@ -273,9 +273,9 @@ public struct ClioSettings: Codable, Sendable, Equatable {
 }
 
 public enum ClioConstants {
-    public static let internalSourceUTI = "com.clio.internal.source"
+    public static let internalSourceUTI = "com.reclip.internal.source"
     public static let appName = "Reclip"
-    public static let bundleIdentifier = "com.clio.app"
+    public static let bundleIdentifier = "com.reclip.app"
     public static let inlineDataThresholdBytes = 64 * 1024 // 64 KB
     public static let maxSingleRepresentationBytes = 50 * 1024 * 1024 // 50 MB
     public static let thumbnailMaxPixelSize = 480

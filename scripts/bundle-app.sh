@@ -56,7 +56,7 @@ cat > "$CONTENTS_DIR/Info.plist" <<'PLIST'
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
-    <string>com.clio.app</string>
+    <string>com.reclip.app</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
@@ -91,7 +91,7 @@ cat > "$CONTENTS_DIR/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-SIGN_IDENTITY="${RECLIP_SIGN_IDENTITY:-${CLIO_SIGN_IDENTITY:-Reclip Local Dev}}"
+SIGN_IDENTITY="${RECLIP_SIGN_IDENTITY:-Reclip Local Dev}"
 if security find-identity -p codesigning 2>/dev/null | grep -Fq "\"$SIGN_IDENTITY\""; then
   echo "==> Code signing $APP_DIR with fixed identity \"$SIGN_IDENTITY\" (preserves Accessibility TCC across rebuilds)..."
   codesign --force --deep --sign "$SIGN_IDENTITY" "$APP_DIR"

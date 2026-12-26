@@ -48,6 +48,7 @@ jobs:
           swift test --no-parallel
           ./scripts/bundle-app.sh --release
           test "$(lipo -archs build/Reclip.app/Contents/MacOS/Reclip)" = arm64
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' build/Reclip.app/Contents/Info.plist)" = com.reclip.app
           # 以应用包声明的版本为准，避免发布标签与安装后的版本不一致。
           version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' build/Reclip.app/Contents/Info.plist)"
           if [[ -n "$RELEASE_TAG" && "${RELEASE_TAG%%-*}" != "v${version}" ]]; then
@@ -98,7 +99,7 @@ jobs:
           ln -s /Applications "$staging/Applications"
           dmg="build/$DMG_NAME"
           hdiutil create -volname Reclip -srcfolder "$staging" -format UDZO "$dmg"
-          codesign --timestamp --identifier com.clio.app.dmg --keychain "$keychain" --sign "$APPLE_SIGNING_IDENTITY" "$dmg"
+          codesign --timestamp --identifier com.reclip.app.dmg --keychain "$keychain" --sign "$APPLE_SIGNING_IDENTITY" "$dmg"
 
       - name: Notarize and verify disk image
         env:

@@ -2,7 +2,8 @@ import Foundation
 import os
 
 public final class SettingsStore: @unchecked Sendable {
-    private static let defaultsKey = "com.clio.settings.v1"
+    // 旧版与 Clio 共用偏好域，无法确认设置归属。新域没有本项目的设置时只用默认值。
+    private static let defaultsKey = "com.reclip.settings.v1"
 
     private let defaults: UserDefaults
     private let lock = OSAllocatedUnfairLock(initialState: ClioSettings())
