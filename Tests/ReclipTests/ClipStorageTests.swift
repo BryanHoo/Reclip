@@ -193,6 +193,34 @@ struct ClipStorageTests {
         #expect(try db.searchClips(query: "Page title").first?.id == item.id)
     }
 
+    @Test("Compressed blobs keep their original content address, reject corruption and read legacy data")
+    func compressedBlobs() throws {
+        let (db, dir) = try makeTempDB()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = db.blobStore
+        let bytes = Data(String(repeating: "<p>剪贴板</p>", count: 8000).utf8)
+        let hash = try store.writeBlob(bytes)
+        let url = store.blobURL(for: hash)
+        let stored = try Data(contentsOf: url)
+        #expect(hash == BlobStore.sha256Hex(for: bytes))
+        try #require(stored.count * 10 <= bytes.count * 9)
+        #expect(try store.readBlob(hash: hash) == bytes)
+
+        // 旧版允许任意原始字节，恰好以压缩头开头的内容也要能原样读回。
+        let legacyHash = BlobStore.sha256Hex(for: stored)
+        let legacyURL = store.blobURL(for: legacyHash)
+        try FileManager.default.createDirectory(at: legacyURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try stored.write(to: legacyURL)
+        #expect(try store.readBlob(hash: legacyHash) == stored)
+
+        var oversized = stored
+        oversized.replaceSubrange(8..<16, with: repeatElement(UInt8.max, count: 8))
+        for invalid in [oversized, Data(stored.prefix(16)), Data(stored.dropLast(8))] {
+            try invalid.write(to: url)
+            #expect(throws: CocoaError.self) { _ = try store.readBlob(hash: hash) }
+        }
+    }
+
     @Test("Backup rejects missing and corrupted blobs before replacing or importing data", arguments: [true, false])
     func damagedBackup(missing: Bool) throws {
         let (db, dir) = try makeTempDB()
@@ -200,8 +228,8 @@ struct ClipStorageTests {
         defer { try? fm.removeItem(at: dir) }
         let bytes = Data(repeating: 1, count: 70 * 1024)
         let hash = BlobStore.sha256Hex(for: bytes)
-        let item = try db.upsertClip(NewClipPayload(contentHash: "photo", contentType: .image, title: "Photo",
-            representations: [.init(uti: "public.png", data: bytes)])).item
+        let item = try db.upsertClip(NewClipPayload(contentHash: "rich", contentType: .rtf, title: "Rich",
+            representations: [.init(uti: "public.rtf", data: bytes)])).item
         let zip = dir.appendingPathComponent("backup.zip")
         try db.exportBackup(to: zip)
         let original = try Data(contentsOf: zip)
@@ -217,6 +245,9 @@ struct ClipStorageTests {
         }
         try ditto(["-x", "-k", zip.path, staging.path])
         let staged = try BlobStore(baseDirectory: staging)
+        // 只在导出快照中展开压缩文件，旧版可直接按原始内容哈希验证 ZIP。
+        #expect(try Data(contentsOf: staged.blobURL(for: hash)) == bytes)
+        #expect(try Data(contentsOf: db.blobStore.blobURL(for: hash)).count < bytes.count)
         for file in [staged.blobURL(for: hash), db.blobStore.blobURL(for: hash)] {
             if missing {
                 try fm.removeItem(at: file)
@@ -226,7 +257,9 @@ struct ClipStorageTests {
         }
         try ditto(["-c", "-k", staging.path, damaged.path])
         let target = try DatabaseManager(baseDirectory: dir.appendingPathComponent("target"))
-        #expect(throws: (any Error).self) { _ = try target.importBackup(from: damaged) }
+        let error = #expect(throws: (any Error).self) { _ = try target.importBackup(from: damaged) }
+        #expect((error as NSError?)?.domain == "ClioBackup")
+        #expect((error as NSError?)?.code == 3)
         #expect(try target.fetchItem(id: item.id) == nil)
         #expect(!fm.fileExists(atPath: target.blobStore.blobURL(for: hash).path))
         #expect(throws: (any Error).self) { try db.exportBackup(to: zip) }

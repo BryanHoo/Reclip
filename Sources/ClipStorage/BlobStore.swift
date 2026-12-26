@@ -1,7 +1,13 @@
+import ClipCore
+import Compression
 import CryptoKit
 import Foundation
 
 public final class BlobStore: Sendable {
+    // 沿用 Clio 1.4.4 的文件头，后接 8 字节大端原始长度和 LZFSE 数据。
+    private static let compressedMagic = Data("CLIOZ1\0\0".utf8)
+    private static let headerSize = compressedMagic.count + MemoryLayout<UInt64>.size
+
     public let baseDirectory: URL
     public let blobsDirectory: URL
     public let thumbnailsDirectory: URL
@@ -34,27 +40,76 @@ public final class BlobStore: Sendable {
         let fm = FileManager.default
         if !fm.fileExists(atPath: url.path) {
             try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try data.write(to: url, options: .atomic)
+            try Self.encoded(data).write(to: url, options: .atomic)
         }
         return hash
+    }
+
+    private static func encoded(_ data: Data) -> Data {
+        // 已压缩的图片无需再次编码。只在含文件头仍能节省至少 10% 时采用压缩结果。
+        guard data.count > ClioConstants.inlineDataThresholdBytes,
+              data.count <= ClioConstants.maxSingleRepresentationBytes,
+              !data.starts(with: [0x89, 0x50, 0x4E, 0x47, 13, 10, 26, 10]),
+              !data.starts(with: [0xFF, 0xD8, 0xFF]),
+              !data.starts(with: "GIF8".utf8),
+              !data.dropFirst(4).starts(with: "ftyp".utf8),
+              !data.dropFirst(8).starts(with: "WEBP".utf8),
+              let compressed = try? (data as NSData).compressed(using: .lzfse),
+              (compressed.length + headerSize) * 10 <= data.count * 9 else { return data }
+        var result = compressedMagic
+        withUnsafeBytes(of: UInt64(data.count).bigEndian) { result.append(contentsOf: $0) }
+        result.append(compressed as Data)
+        return result
     }
 
     public func readBlob(hash: String) throws -> Data? {
         let url = blobURL(for: hash)
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-        return try Data(contentsOf: url)
+        guard let blob = Self.decoded(try Data(contentsOf: url), hash: hash) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return blob.data
     }
 
-    func validateBlob(hash: String) throws {
+    private static func decoded(_ raw: Data, hash: String) -> (data: Data, compressed: Bool)? {
+        // 哈希始终对应原始内容。先匹配旧文件，避免误解码碰巧带有相同前缀的剪贴板数据。
+        if sha256Hex(for: raw) == hash { return (raw, false) }
+        guard raw.count > headerSize, raw.starts(with: compressedMagic) else { return nil }
+        let length = raw.withUnsafeBytes {
+            $0.loadUnaligned(fromByteOffset: compressedMagic.count, as: UInt64.self).bigEndian
+        }
+        // 长度可能来自外部备份。先限界再转 Int，多留一个字节以识别输出被截断的情况。
+        guard length > raw.count, length <= ClioConstants.maxSingleRepresentationBytes else { return nil }
+        var data = Data(count: Int(length) + 1)
+        let decoded = data.withUnsafeMutableBytes { output in
+            raw.withUnsafeBytes { input -> Int in
+                guard let dst = output.bindMemory(to: UInt8.self).baseAddress,
+                      let src = input.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+                return compression_decode_buffer(dst, output.count, src + headerSize,
+                                                 input.count - headerSize, nil, COMPRESSION_LZFSE)
+            }
+        }
+        guard decoded == length else { return nil }
+        data.removeLast()
+        guard sha256Hex(for: data) == hash else { return nil }
+        return (data, true)
+    }
+
+    func validateBlob(hash: String, expandForExport: Bool = false) throws {
         let url = blobURL(for: hash)
         // 哈希来自备份数据库。只允许本目录内的内容寻址文件，不能沿符号链接读取其他文件。
         let root = baseDirectory.resolvingSymlinksInPath()
         guard hash.utf8.count == 64, hash.allSatisfy(\.isHexDigit),
               url.resolvingSymlinksInPath().path == root.appendingPathComponent("Blobs/\(hash.prefix(2))/\(hash).bin").path,
-              let bytes = try readBlob(hash: hash), Self.sha256Hex(for: bytes) == hash else {
+              FileManager.default.fileExists(atPath: url.path),
+              let blob = Self.decoded(try Data(contentsOf: url), hash: hash) else {
             throw NSError(domain: "ClioBackup", code: 3, userInfo: [
                 NSLocalizedDescriptionKey: "剪贴板原始文件缺失或校验失败，无法完成备份操作。"
             ])
+        }
+        // 仅改写临时快照，确保旧版 Reclip 仍可按原始字节校验和导入 ZIP。
+        if expandForExport && blob.compressed {
+            try blob.data.write(to: url, options: .atomic)
         }
     }
 

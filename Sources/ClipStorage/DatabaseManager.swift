@@ -1279,12 +1279,13 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
         return stats
     }
 
-    private static func validateBackupBlobs(in directory: URL, database: DatabaseQueue) throws -> [String] {
+    private static func validateBackupBlobs(in directory: URL, database: DatabaseQueue,
+                                            expandForExport: Bool = false) throws -> [String] {
         let hashes = try database.read { db in
             try String.fetchAll(db, sql: "SELECT DISTINCT blob_hash FROM clip_representations WHERE blob_hash IS NOT NULL")
         }
         let store = try BlobStore(baseDirectory: directory)
-        for hash in hashes { try store.validateBlob(hash: hash) }
+        for hash in hashes { try store.validateBlob(hash: hash, expandForExport: expandForExport) }
         return hashes
     }
 
@@ -1311,7 +1312,7 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
 
         // 只校验快照，避免哈希计算阻塞新采集；原始文件不完整时不能替换旧备份。
         let snapshot = try DatabaseQueue(path: snapshotDBURL.path)
-        _ = try Self.validateBackupBlobs(in: stagingDir, database: snapshot)
+        _ = try Self.validateBackupBlobs(in: stagingDir, database: snapshot, expandForExport: true)
 
         // 同目录压缩，成功后才替换旧备份。磁盘不足或 ditto 中断时只清理临时文件。
         let pendingZIP = zipURL.deletingLastPathComponent()
