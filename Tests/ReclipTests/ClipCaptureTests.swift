@@ -3,6 +3,7 @@ import AppKit
 import ClipCore
 import ClipStorage
 import Foundation
+import ImageIO
 import Testing
 
 @Suite("ClipCapture Privacy & Classification Tests")
@@ -27,15 +28,20 @@ struct ClipCaptureTests {
         }
     }
 
+    private func sampleBitmap() throws -> NSBitmapImageRep {
+        let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 256, pixelsHigh: 256,
+            bitsPerSample: 8, samplesPerPixel: 3, hasAlpha: false, isPlanar: false, colorSpaceName: .deviceRGB,
+            bytesPerRow: 0, bitsPerPixel: 0))
+        memset(bitmap.bitmapData!, 128, bitmap.bytesPerRow * bitmap.pixelsHigh)
+        return bitmap
+    }
+
     @MainActor
     @Test("PNG and TIFF share one stored image and restore both formats")
     func compactImages() throws {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
-        let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 256, pixelsHigh: 256,
-            bitsPerSample: 8, samplesPerPixel: 3, hasAlpha: false, isPlanar: false, colorSpaceName: .deviceRGB,
-            bytesPerRow: 0, bitsPerPixel: 0))
-        memset(bitmap.bitmapData!, 128, bitmap.bytesPerRow * bitmap.pixelsHigh)
+        let bitmap = try sampleBitmap()
         let png = try #require(bitmap.representation(using: .png, properties: [:]))
         let tiff = try #require(bitmap.tiffRepresentation)
         let compact = try #require(ClipboardImageEncoding.compactPNG(from: tiff))
@@ -63,6 +69,34 @@ struct ClipCaptureTests {
         #expect(board.data(forType: .png) == png)
         let restored = try #require(board.data(forType: .tiff))
         #expect(NSBitmapImageRep(data: restored)?.pixelsWide == 256)
+    }
+
+    @MainActor
+    @Test("JPEG 2000 and icon copies retain their original format and respect image capture settings")
+    func originalImageFormats() throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let bitmap = try sampleBitmap()
+        let image = try #require(bitmap.cgImage)
+        let tiff = try #require(bitmap.tiffRepresentation)
+        for (uti, filename) in [("public.jpeg-2000", "photo.JP2"), ("com.apple.icns", "app.icns"),
+                                ("com.microsoft.ico", "favicon.ico")] {
+            let data = NSMutableData()
+            let destination = try #require(CGImageDestinationCreateWithData(data, uti as CFString, 1, nil))
+            CGImageDestinationAddImage(destination, image, nil)
+            try #require(CGImageDestinationFinalize(destination))
+            board.clearContents()
+            try #require(board.setData(data as Data, forType: .init(uti)))
+            try #require(board.setData(tiff, forType: .tiff))
+            let types = try #require(board.types?.map(\.rawValue))
+            let snapshot = try #require(PasteboardMonitor.readSnapshot(from: board, rawTypes: types,
+                settings: ClioSettings(), bundleID: nil))
+            #expect(snapshot.representations.first == .init(uti: uti, data: data as Data))
+            let disabled = PasteboardMonitor.readSnapshot(from: board, rawTypes: types,
+                settings: ClioSettings(captureImages: false), bundleID: nil)
+            #expect(disabled?.representations.isEmpty ?? true)
+            #expect(ContentClassifier.classify(plainText: filename, hasImage: true).contentType == .image)
+        }
     }
 
     @MainActor

@@ -1,5 +1,5 @@
 import AppKit
-import ClipCapture
+@testable import ClipCapture
 import ClipCore
 import ClipStorage
 @testable import ClipUI
@@ -235,6 +235,66 @@ struct ShelfWindowTests {
         }
         #expect(!second.isVisible)
     }
+}
+
+@MainActor
+@Test("Image file cards respect capture settings on initial copy and subsequent merges")
+func fileImageCapture() async throws {
+    _ = NSApplication.shared
+    let suite = "ReclipTests.\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+    let board = NSPasteboard.withUniqueName()
+    defer {
+        board.releaseGlobally()
+        defaults.removePersistentDomain(forName: suite)
+        try? FileManager.default.removeItem(at: dir)
+    }
+    let db = try DatabaseManager(baseDirectory: dir)
+    let url = dir.appendingPathComponent("private.gif")
+    let gif = try #require(Data(base64Encoded: "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="))
+    try gif.write(to: url)
+    let store = SettingsStore(defaults: defaults)
+    let monitor = PasteboardMonitor(storage: db, pasteboard: board,
+        privacyGuard: PrivacyGuard(ignoredBundleIDs: []), settingsStore: store)
+    monitor.start()
+    defer { monitor.stop() }
+    let card = ClipCardViewItem()
+    let view = card.view
+    for (index, enabled) in [false, true, false].enumerated() {
+        store.update { $0.captureImages = enabled }
+        board.clearContents()
+        try #require(board.writeObjects([url as NSURL]))
+        for _ in 0..<50 {
+            if try db.fetchHistory().first?.duplicateCount == index { break }
+            try await Task.sleep(for: .milliseconds(40))
+        }
+        let item = try #require(try db.fetchHistory().first)
+        try #require(item.duplicateCount == index)
+        #expect(item.contentType == .file)
+        if index == 0 {
+            try db.updateCustomTitle(itemID: item.id, customTitle: "备注")
+        } else {
+            #expect(item.previewMeta.customTitle == "备注")
+        }
+        card.configure(with: item, index: 0, storage: db)
+        let name = try #require(descendants(NSTextField.self, in: view).first { $0.stringValue == url.lastPathComponent })
+        if enabled {
+            for _ in 0..<50 where !name.stringValue.contains("1 × 1") {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            #expect(name.stringValue.contains("1 × 1"))
+        } else {
+            let icons = try #require(name.superview).subviews.compactMap { $0 as? NSImageView }
+            #expect(icons.contains { !$0.isHidden && $0.image != nil })
+        }
+    }
+    monitor.stop()
+    let file = try #require(try db.fetchHistory().first)
+    let reps = try PasteExecutor.prepareRepresentations(item: file, mode: .originalFormat, storage: db)
+    let executor = PasteExecutor(storage: db, monitor: nil)
+    _ = try executor.writeToPasteboard(board, item: file, mode: .originalFormat, representations: reps)
+    #expect(board.string(forType: .fileURL) == url.absoluteString)
 }
 
 @MainActor

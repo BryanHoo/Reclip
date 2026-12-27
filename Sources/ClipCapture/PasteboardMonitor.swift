@@ -365,6 +365,10 @@ public final class PasteboardMonitor: @unchecked Sendable {
 
         let policy = settingsProvider().deduplicationPolicy
         var previewMeta = classification.previewMeta
+        // 保存复制时的选择，避免以后重新打开卡片台时自动读取这张图片。文件仍按路径粘贴。
+        if !captureImages, fileURLs.count == 1, let file = fileURLs.first, ClipboardImage.isImageFile(file.path) {
+            previewMeta.fileReferenceOnly = true
+        }
         if classification.contentType == .image {
             // 展示复制时的主图大小。仅后台压缩单帧 TIFF，失败或无收益时保留原始数据。
             previewMeta.imageByteSize = imageData.map { Int64($0.count) }

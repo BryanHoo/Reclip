@@ -12,6 +12,9 @@ package enum ClipboardImage {
         ("com.compuserve.gif", "GIF", "gif"),
         ("com.microsoft.bmp", "BMP", "bmp"),
         ("public.avif", "AVIF", "avif"),
+        ("public.jpeg-2000", "JP2", "jp2"),
+        ("com.apple.icns", "ICNS", "icns"),
+        ("com.microsoft.ico", "ICO", "ico"),
         ("public.tiff", "TIFF", "tiff")
     ]
     package static let utis = formats.map(\.uti)

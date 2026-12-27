@@ -95,7 +95,9 @@ public final class BlobStore: Sendable {
         return (data, true)
     }
 
-    func validateBlob(hash: String, expandForExport: Bool = false) throws {
+    enum BackupAction { case validateOnly, expandForExport, compressForImport }
+
+    func validateBlob(hash: String, action: BackupAction = .validateOnly) throws {
         let url = blobURL(for: hash)
         // 哈希来自备份数据库。只允许本目录内的内容寻址文件，不能沿符号链接读取其他文件。
         let root = baseDirectory.resolvingSymlinksInPath()
@@ -107,9 +109,14 @@ public final class BlobStore: Sendable {
                 NSLocalizedDescriptionKey: "剪贴板原始文件缺失或校验失败，无法完成备份操作。"
             ])
         }
-        // 仅改写临时快照，确保旧版 Reclip 仍可按原始字节校验和导入 ZIP。
-        if expandForExport && blob.compressed {
+        // 仅改写校验通过的临时快照。ZIP 保留原始字节，恢复到本地时复用新采集的压缩规则。
+        if action == .expandForExport && blob.compressed {
             try blob.data.write(to: url, options: .atomic)
+        } else if action == .compressForImport && !blob.compressed {
+            let encoded = Self.encoded(blob.data)
+            if encoded.count < blob.data.count {
+                try encoded.write(to: url, options: .atomic)
+            }
         }
     }
 

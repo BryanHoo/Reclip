@@ -165,6 +165,16 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
                     break
                 }
 
+                // 同一路径的文件可能已被替换。合并时只同步本次采集的预览权限，保留自定义标题等元数据。
+                if existingType == .file, payload.contentType == .file, policy.strategy != .ignoreDuplicate {
+                    var previous = PreviewMetadata.fromJSONString(existingRow["preview_meta_json"])
+                    if previous.fileReferenceOnly != meta.fileReferenceOnly {
+                        previous.fileReferenceOnly = meta.fileReferenceOnly
+                        try db.execute(sql: "UPDATE clip_items SET preview_meta_json = ? WHERE id = ?",
+                                       arguments: [previous.toJSONString(), existingID])
+                    }
+                }
+
                 let updatedRow = try Row.fetchOne(db, sql: "SELECT * FROM clip_items WHERE id = ?", arguments: [existingID])!
                 return UpsertResult(item: Self.clipItem(from: updatedRow), wasDeduplicated: true)
             }
@@ -1280,12 +1290,12 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
     }
 
     private static func validateBackupBlobs(in directory: URL, database: DatabaseQueue,
-                                            expandForExport: Bool = false) throws -> [String] {
+                                            action: BlobStore.BackupAction) throws -> [String] {
         let hashes = try database.read { db in
             try String.fetchAll(db, sql: "SELECT DISTINCT blob_hash FROM clip_representations WHERE blob_hash IS NOT NULL")
         }
         let store = try BlobStore(baseDirectory: directory)
-        for hash in hashes { try store.validateBlob(hash: hash, expandForExport: expandForExport) }
+        for hash in hashes { try store.validateBlob(hash: hash, action: action) }
         return hashes
     }
 
@@ -1312,7 +1322,7 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
 
         // 只校验快照，避免哈希计算阻塞新采集；原始文件不完整时不能替换旧备份。
         let snapshot = try DatabaseQueue(path: snapshotDBURL.path)
-        _ = try Self.validateBackupBlobs(in: stagingDir, database: snapshot, expandForExport: true)
+        _ = try Self.validateBackupBlobs(in: stagingDir, database: snapshot, action: .expandForExport)
 
         // 同目录压缩，成功后才替换旧备份。磁盘不足或 ditto 中断时只清理临时文件。
         let pendingZIP = zipURL.deletingLastPathComponent()
@@ -1363,7 +1373,7 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
         }
 
         let sourceQueue = try DatabaseQueue(path: srcDBURL.path)
-        let hashes = try Self.validateBackupBlobs(in: stagingDir, database: sourceQueue)
+        let hashes = try Self.validateBackupBlobs(in: stagingDir, database: sourceQueue, action: .compressForImport)
         let (srcItems, srcReps, srcBoards, srcBoardItems) = try sourceQueue.read { sdb in
             let items = try Row.fetchAll(sdb, sql: "SELECT * FROM clip_items")
             let reps = try Row.fetchAll(sdb, sql: "SELECT * FROM clip_representations")
@@ -1372,7 +1382,7 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
             return (items, reps, boards, boardItems)
         }
 
-        // 备份内所有引用校验通过后才接触本地数据，只合并快照实际引用的原始文件。
+        // 备份内所有引用校验通过后才接触本地数据，只合并快照实际引用的文件。
         mediaLock.lock()
         defer { mediaLock.unlock() }
         let source = try BlobStore(baseDirectory: stagingDir)

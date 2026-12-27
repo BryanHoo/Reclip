@@ -852,15 +852,19 @@ public final class ClipCardViewItem: NSCollectionViewItem {
 
         case .file:
             let paths = meta.filePaths ?? []
+            let fileName = paths.first.map { ($0 as NSString).lastPathComponent } ?? item.title
             fileNameLabel.isHidden = false
+            fileNameLabel.stringValue = fileName
 
-            if paths.count == 1,
-               let singlePath = paths.first,
-               ClipboardImage.isImageFile(singlePath) {
+            // 文件图标也可能包含原图。仅记录引用时使用通用图标，避免访问文件。
+            guard let firstPath = paths.first, meta.fileReferenceOnly != true else {
+                fileIconView.isHidden = false
+                fileIconView.image = NSImage(systemSymbolName: "doc", accessibilityDescription: nil)
+                break
+            }
+            if paths.count == 1, ClipboardImage.isImageFile(firstPath) {
                 fileImagePreviewView.isHidden = false
-                let url = URL(fileURLWithPath: singlePath)
-                let fileName = url.lastPathComponent
-                fileNameLabel.stringValue = fileName
+                let url = URL(fileURLWithPath: firstPath)
                 // 外部文件可能原地修改，不复用应用内的缩略图缓存。
                 thumbnailTask = Task { [weak self] in
                     let (image, dimensions) = await Self.fileThumbnail(url: url)
@@ -871,18 +875,12 @@ public final class ClipCardViewItem: NSCollectionViewItem {
                     } else {
                         self.fileImagePreviewView.isHidden = true
                         self.fileIconView.isHidden = false
-                        self.fileIconView.image = NSWorkspace.shared.icon(forFile: singlePath)
+                        self.fileIconView.image = NSWorkspace.shared.icon(forFile: firstPath)
                     }
                 }
             } else {
                 fileIconView.isHidden = false
-                if let firstPath = paths.first {
-                    fileIconView.image = NSWorkspace.shared.icon(forFile: firstPath)
-                    fileNameLabel.stringValue = URL(fileURLWithPath: firstPath).lastPathComponent
-                } else {
-                    fileIconView.image = NSImage(systemSymbolName: "doc", accessibilityDescription: nil)
-                    fileNameLabel.stringValue = item.title
-                }
+                fileIconView.image = NSWorkspace.shared.icon(forFile: firstPath)
             }
 
         case .link:

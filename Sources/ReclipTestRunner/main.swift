@@ -516,8 +516,15 @@ let tests: [(name: String, body: () throws -> Void)] = [
         try assertEqual(restoredItems.count, 1)
         let restoredReps = try db2.fetchRepresentations(forItemID: restoredItems[0].id)
         try assertEqual(try db2.loadRepresentationData(restoredReps[0]), bigBlob)
+        let restoredStats = try db2.storageStats()
+        try assertTrue(restoredStats.textBytes > 0 && restoredStats.textBytes < item.byteSize,
+                       "Restored text should use the same compression as new captures")
 
+        // 模拟旧版保留的未压缩文件。再次导入同一备份只能校验已有文件，不能改写。
+        let localBlob = db2.blobStore.blobURL(for: BlobStore.sha256Hex(for: bigBlob))
+        try bigBlob.write(to: localBlob)
         let repeated = try db2.importBackup(from: zipURL)
+        try assertTrue(try Data(contentsOf: localBlob) == bigBlob, "Import changed an existing local blob")
         try assertEqual(repeated.importedItems, 0)
         try assertEqual(repeated.importedPinboards, 0)
         try assertEqual(try db2.fetchRepresentations(forItemID: item.id), restoredReps)
