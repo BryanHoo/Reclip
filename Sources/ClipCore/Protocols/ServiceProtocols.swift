@@ -44,12 +44,30 @@ public enum PasteResult: Sendable, Equatable {
     case failed(String)
 }
 
+/// 卡片仅持有预览。用独立类型隔开列表和原文，避免把截断的内容交给粘贴或编辑操作。
+public struct ShelfClip: Identifiable, Sendable, Equatable {
+    public var id: String { preview.id }
+    public let preview: ClipItem
+    public let hasOCR: Bool
+
+    public init(preview: ClipItem, hasOCR: Bool) {
+        self.preview = preview
+        self.hasOCR = hasOCR
+    }
+
+    fileprivate init(item: ClipItem) {
+        self.init(preview: item, hasOCR: item.ocrText?.isEmpty == false)
+    }
+}
+
 public protocol ClipStorageProtocol: Sendable {
     func upsertClip(_ payload: NewClipPayload) throws -> UpsertResult
     func upsertClip(_ payload: NewClipPayload, policy: DeduplicationPolicy) throws -> UpsertResult
     func fetchHistory(limit: Int, offset: Int, contentType: ContentType?) throws -> [ClipItem]
     func fetchItem(id: String) throws -> ClipItem?
     func searchClips(query: String, contentType: ContentType?, pinboardID: String?, sourceApp: String?, limit: Int, offset: Int, fromEnd: Bool) throws -> [ClipItem]
+    func fetchShelfItem(id: String) throws -> ShelfClip?
+    func searchShelfClips(query: String, contentType: ContentType?, pinboardID: String?, sourceApp: String?, limit: Int, offset: Int, fromEnd: Bool) throws -> [ShelfClip]
     func sourceAppNames() throws -> [String]
     func fetchRepresentations(forItemID itemID: String) throws -> [ClipRepresentation]
     func loadRepresentationData(_ representation: ClipRepresentation) throws -> Data?
@@ -91,6 +109,17 @@ public protocol ClipStorageProtocol: Sendable {
 }
 
 public extension ClipStorageProtocol {
+    // 兼容只实现完整记录查询的存储提供方。SQLite 实现在查询时直接裁剪预览。
+    func fetchShelfItem(id: String) throws -> ShelfClip? {
+        try fetchItem(id: id).map(ShelfClip.init(item:))
+    }
+
+    func searchShelfClips(query: String, contentType: ContentType?, pinboardID: String?, sourceApp: String?,
+                          limit: Int, offset: Int, fromEnd: Bool) throws -> [ShelfClip] {
+        try searchClips(query: query, contentType: contentType, pinboardID: pinboardID, sourceApp: sourceApp,
+                        limit: limit, offset: offset, fromEnd: fromEnd).map(ShelfClip.init(item:))
+    }
+
     func searchClips(query: String, contentType: ContentType?, pinboardID: String?, sourceApp: String?, limit: Int, offset: Int) throws -> [ClipItem] {
         try searchClips(query: query, contentType: contentType, pinboardID: pinboardID, sourceApp: sourceApp,
                         limit: limit, offset: offset, fromEnd: false)

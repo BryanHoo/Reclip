@@ -137,6 +137,16 @@ public final class ClipCardViewItem: NSCollectionViewItem {
     private let shortcutOverlay = NSTextField(labelWithString: "")
 
     private var thumbnailTask: Task<Void, Never>?
+    private var sourceBundleID: String?
+    private static let iconQueue = DispatchQueue(label: "com.reclip.shelf.appIcons", qos: .userInitiated)
+    private var fileOperation: Operation?
+    // 外部卷和云盘的图标查询也可能等待挂载，限制并发并与本地缩略图解码分开。
+    private static let fileQueue: OperationQueue = {
+        let queue = OperationQueue()
+        queue.qualityOfService = .utility
+        queue.maxConcurrentOperationCount = 3
+        return queue
+    }()
     private static let thumbnailCache: NSCache<NSURL, NSImage> = {
         let cache = NSCache<NSURL, NSImage>()
         cache.totalCostLimit = 24 * 1024 * 1024
@@ -540,12 +550,19 @@ public final class ClipCardViewItem: NSCollectionViewItem {
 
     public override func prepareForReuse() {
         super.prepareForReuse()
-        thumbnailTask?.cancel()
-        thumbnailTask = nil
+        cancelMedia()
         imagePreviewView.image = nil
         fileImagePreviewView.image = nil
         linkThumbView.image = nil
         resetPasteAnimationState()
+    }
+
+    private func cancelMedia() {
+        thumbnailTask?.cancel()
+        thumbnailTask = nil
+        fileOperation?.cancel()
+        fileOperation = nil
+        sourceBundleID = nil
     }
 
     public func resetPasteAnimationState() {
@@ -722,8 +739,7 @@ public final class ClipCardViewItem: NSCollectionViewItem {
         wrapTextPreviews: Bool = true
     ) {
         resetPasteAnimationState()
-        thumbnailTask?.cancel()
-        thumbnailTask = nil
+        cancelMedia()
         currentIndex = index
         showsShortcutHint = showShortcutHint
         let meta = item.previewMeta
@@ -777,20 +793,7 @@ public final class ClipCardViewItem: NSCollectionViewItem {
                 timeLabel.stringValue = time
             }
             timeLabel.toolTip = timeLabel.stringValue
-            let liveHex = AppIconColorExtractor.shared.dominantAccentHex(forBundleID: item.sourceBundleID)
-            let headerColor = Self.color(fromHex: liveHex ?? meta.sourceAccentHex) ?? NSColor(srgbRed: 0.478, green: 0.478, blue: 0.502, alpha: 1.0)
-            headerView.layer?.backgroundColor = headerColor.cgColor
-            let textColor = Self.contrastingTextColor(for: headerColor)
-            typeLabel.textColor = textColor
-            timeLabel.textColor = textColor.withAlphaComponent(0.84)
-
-            if let appIcon = AppIconColorExtractor.shared.icon(forBundleID: item.sourceBundleID) {
-                appIconView.image = appIcon
-                appIconView.contentTintColor = nil
-            } else {
-                appIconView.image = NSImage(systemSymbolName: item.contentType.symbolName, accessibilityDescription: nil)
-                appIconView.contentTintColor = textColor
-            }
+            configureSource(bundleID: item.sourceBundleID, accent: meta.sourceAccentHex, type: item.contentType)
         }
 
         // Reset body visibility
@@ -819,7 +822,7 @@ public final class ClipCardViewItem: NSCollectionViewItem {
                 ? .monospacedSystemFont(ofSize: 11.5, weight: .regular)
                 : .systemFont(ofSize: 12.5, weight: .regular)
             // 卡片仅排版可见片段，预览和粘贴仍用原文。
-            textPreviewLabel.attributedStringValue = Self.styledBodyText(String(rawText.prefix(1024)), font: font)
+            textPreviewLabel.attributedStringValue = Self.styledBodyText(Self.previewText(rawText), font: font)
             let count = meta.charCount ?? rawText.count
             bottomMetaLabel.stringValue = "\(count) 个字符"
 
@@ -857,30 +860,10 @@ public final class ClipCardViewItem: NSCollectionViewItem {
             fileNameLabel.stringValue = fileName
 
             // 文件图标也可能包含原图。仅记录引用时使用通用图标，避免访问文件。
-            guard let firstPath = paths.first, meta.fileReferenceOnly != true else {
-                fileIconView.isHidden = false
-                fileIconView.image = NSImage(systemSymbolName: "doc", accessibilityDescription: nil)
-                break
-            }
-            if paths.count == 1, ClipboardImage.isImageFile(firstPath) {
-                fileImagePreviewView.isHidden = false
-                let url = URL(fileURLWithPath: firstPath)
-                // 外部文件可能原地修改，不复用应用内的缩略图缓存。
-                thumbnailTask = Task { [weak self] in
-                    let (image, dimensions) = await Self.fileThumbnail(url: url)
-                    guard let self, !Task.isCancelled else { return }
-                    if let image {
-                        self.fileImagePreviewView.image = Self.previewImage(image)
-                        if let dimensions { self.fileNameLabel.stringValue = "\(fileName) · \(dimensions)" }
-                    } else {
-                        self.fileImagePreviewView.isHidden = true
-                        self.fileIconView.isHidden = false
-                        self.fileIconView.image = NSWorkspace.shared.icon(forFile: firstPath)
-                    }
-                }
-            } else {
-                fileIconView.isHidden = false
-                fileIconView.image = NSWorkspace.shared.icon(forFile: firstPath)
+            fileIconView.isHidden = false
+            fileIconView.image = NSImage(systemSymbolName: "doc", accessibilityDescription: nil)
+            if let path = paths.first, meta.fileReferenceOnly != true {
+                loadFile(path: path, name: fileName, previewImage: paths.count == 1 && ClipboardImage.isImageFile(path))
             }
 
         case .link:
@@ -909,6 +892,54 @@ public final class ClipCardViewItem: NSCollectionViewItem {
     }
 
     // MARK: - Image & Typography Helpers
+
+    private func configureSource(bundleID: String?, accent: String?, type: ContentType) {
+        sourceBundleID = bundleID
+        let extractor = AppIconColorExtractor.shared
+        let cached = bundleID.flatMap { extractor.cachedAppearance(forBundleID: $0) }
+        let color = Self.color(fromHex: cached?.accent ?? accent) ?? NSColor(srgbRed: 0.478, green: 0.478, blue: 0.502, alpha: 1)
+        let textColor = Self.contrastingTextColor(for: color)
+        headerView.layer?.backgroundColor = color.cgColor
+        typeLabel.textColor = textColor
+        timeLabel.textColor = textColor.withAlphaComponent(0.84)
+        appIconView.image = cached?.icon ?? NSImage(systemSymbolName: type.symbolName, accessibilityDescription: nil)
+        appIconView.contentTintColor = cached?.icon == nil ? textColor : nil
+
+        guard let bundleID, cached == nil else { return }
+        // 同一应用的连续卡片共用查询结果。复用到其他来源或看板时丢弃旧请求。
+        Self.iconQueue.async { [weak self] in
+            guard extractor.dominantAccentHex(forBundleID: bundleID) != nil else { return }
+            DispatchQueue.main.async {
+                guard let self, self.sourceBundleID == bundleID else { return }
+                self.configureSource(bundleID: bundleID, accent: accent, type: type)
+            }
+        }
+    }
+
+    private func loadFile(path: String, name: String, previewImage: Bool) {
+        let operation = BlockOperation()
+        operation.addExecutionBlock { [weak self, weak operation] in
+            guard let operation, !operation.isCancelled else { return }
+            // 外部文件可原地修改，不复用应用内的缩略图缓存。
+            let (image, dimensions) = previewImage ? Self.fileThumbnail(url: URL(fileURLWithPath: path)) : (nil, nil)
+            guard !operation.isCancelled else { return }
+            let icon = image == nil ? NSWorkspace.shared.icon(forFile: path) : nil
+            DispatchQueue.main.async {
+                guard let self, self.fileOperation === operation else { return }
+                self.fileOperation = nil
+                if let image {
+                    self.fileIconView.isHidden = true
+                    self.fileImagePreviewView.isHidden = false
+                    self.fileImagePreviewView.image = Self.previewImage(image)
+                    if let dimensions { self.fileNameLabel.stringValue = "\(name) · \(dimensions)" }
+                } else {
+                    self.fileIconView.image = icon
+                }
+            }
+        }
+        fileOperation = operation
+        Self.fileQueue.addOperation(operation)
+    }
 
     private func loadThumbnail(url: URL?, fallbackID: String? = nil, storage: any ClipStorageProtocol,
                                display: @escaping @MainActor (NSImage) -> Void) {
@@ -950,7 +981,7 @@ public final class ClipCardViewItem: NSCollectionViewItem {
         return nil
     }
 
-    nonisolated private static func fileThumbnail(url: URL) async -> (CGImage?, String?) {
+    nonisolated private static func fileThumbnail(url: URL) -> (CGImage?, String?) {
         let options = [kCGImageSourceShouldCache: false] as CFDictionary
         guard !Task.isCancelled, let source = CGImageSourceCreateWithURL(url as CFURL, options),
               let image = thumbnailFromSource(source) else { return (nil, nil) }
@@ -970,6 +1001,22 @@ public final class ClipCardViewItem: NSCollectionViewItem {
         ]
         return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }
+
+    private static func previewText(_ text: String) -> String {
+        // 短行日志也要限制段落数，避免 AppKit 为卡片外的内容排版。
+        var lines = 1
+        var end = text.startIndex
+        for _ in 0..<1024 {
+            guard end < text.endIndex else { return text }
+            if text[end].isNewline {
+                if lines == 12 { break }
+                lines += 1
+            }
+            text.formIndex(after: &end)
+        }
+        return end == text.endIndex ? text : String(text[..<end]) + "…"
+    }
+
     private static func styledBodyText(_ text: String, font: NSFont) -> NSAttributedString {
         let style = NSMutableParagraphStyle()
         style.lineHeightMultiple = 1.22
@@ -996,6 +1043,12 @@ public final class ClipCardViewItem: NSCollectionViewItem {
         return s
     }
 
+    private static let monthDayFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "M月d日"
+        return formatter
+    }()
+
     private static func relativeTimeString(from timestamp: TimeInterval) -> String {
         let delta = max(0, Date().timeIntervalSince1970 - timestamp)
         if delta < 5 { return "现在" }
@@ -1004,9 +1057,7 @@ public final class ClipCardViewItem: NSCollectionViewItem {
         if delta < 86400 { return "\(Int(delta / 3600))小时前" }
         let days = Int(delta / 86400)
         if days <= 7 { return "\(days)天前" }
-        let fmt = DateFormatter()
-        fmt.dateFormat = "M月d日"
-        return fmt.string(from: Date(timeIntervalSince1970: timestamp))
+        return monthDayFormatter.string(from: Date(timeIntervalSince1970: timestamp))
     }
 
     private static func color(fromHex hex: String?) -> NSColor? {

@@ -28,6 +28,72 @@ func shelfTargetScreen() {
 @Suite(.serialized)
 @MainActor
 struct ShelfWindowTests {
+    @Test("Changed and deleted clips cancel the action and refresh filtered results", arguments: [true, false])
+    func staleShelfAction(delete: Bool) async throws {
+        _ = NSApplication.shared
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let db = try DatabaseManager(baseDirectory: dir)
+        let item = try db.upsertClip(NewClipPayload(contentHash: "before", contentType: .text,
+            title: "before", plainText: "before", representations: [])).item
+        let shelf = ShelfWindowController(storage: db, pasteExecutor: PasteExecutor(storage: db, monitor: nil))
+        let root = try #require(shelf.panel.contentView)
+        let list = try #require(descendants(NSCollectionView.self, in: root).first)
+        shelf.setContentTypeFilter(.text)
+        for _ in 0..<100 where list.numberOfItems(inSection: 0) == 0 { try await Task.sleep(for: .milliseconds(20)) }
+        try #require(list.numberOfItems(inSection: 0) == 1)
+        if delete {
+            try db.deleteItem(id: item.id)
+        } else {
+            try db.updatePlainText(itemID: item.id, newText: "#123456")
+        }
+        shelf.withFullItem(at: 0) { _ in Issue.record("An outdated card must not supply content") }
+        for _ in 0..<100 where list.numberOfItems(inSection: 0) > 0 { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(list.numberOfItems(inSection: 0) == 0)
+    }
+
+    @Test("Shelf actions load full multi-megabyte text and OCR and cancel pending reads when hidden")
+    func shelfOriginalContent() async throws {
+        _ = NSApplication.shared
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let db = try DatabaseManager(baseDirectory: dir)
+        let text = String(repeating: "0123456789abcdef", count: 131_072) + "末尾"
+        let item = try db.upsertClip(NewClipPayload(contentHash: "large", contentType: .text, title: "Large",
+            plainText: text, previewMeta: PreviewMetadata(charCount: text.count), representations: [])).item
+        let ocr = String(repeating: "OCR content ", count: 1_000)
+        try db.updateOCRText(itemID: item.id, ocrText: ocr)
+        let executor = PasteExecutor(storage: db, monitor: nil)
+        let shelf = ShelfWindowController(storage: db, pasteExecutor: executor)
+        let root = try #require(shelf.panel.contentView)
+        let list = try #require(descendants(NSCollectionView.self, in: root).first)
+        shelf.prepareForOpen()
+        for _ in 0..<100 where list.isHidden { try await Task.sleep(for: .milliseconds(20)) }
+        try #require(list.numberOfItems(inSection: 0) == 1)
+        let card = shelf.collectionView(list, itemForRepresentedObjectAt: IndexPath(item: 0, section: 0))
+        let labels = descendants(NSTextField.self, in: card.view)
+        #expect(labels.contains { $0.stringValue == "\(text.count) 个字符" })
+        #expect(labels.contains { $0.stringValue == String(text.prefix(1024)) + "…" })
+
+        shelf.withFullItem(at: 0) { _ in Issue.record("Hidden shelf must discard pending content") }
+        shelf.isScreenSharingMode = true
+        await Task.yield()
+        shelf.isScreenSharingMode = false
+        var loaded: ClipItem?
+        shelf.withFullItem(at: 0) { loaded = $0 }
+        for _ in 0..<100 where loaded == nil { try await Task.sleep(for: .milliseconds(20)) }
+        let original = try #require(loaded)
+        #expect(original.ocrText == ocr)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        // 没有其他格式时，原格式粘贴也必须回退到完整正文。
+        for mode: PasteMode in [.plainText, .originalFormat] {
+            let reps = try PasteExecutor.prepareRepresentations(item: original, mode: mode, storage: db)
+            _ = try executor.writeToPasteboard(board, item: original, mode: mode, representations: reps)
+            #expect(board.string(forType: .string) == text)
+        }
+    }
+
     @Test("Reopening the nonactivating shelf follows the active full-screen Space")
     func shelfSpaceBehavior() async throws {
         _ = NSApplication.shared
@@ -238,6 +304,44 @@ struct ShelfWindowTests {
 }
 
 @MainActor
+@Test("File cards resolve icons asynchronously, remember missing apps and respect reuse")
+func fileCardIcons() async throws {
+    _ = NSApplication.shared
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let db = try DatabaseManager(baseDirectory: dir)
+    let url = dir.appendingPathComponent("notes.txt")
+    try Data("notes".utf8).write(to: url)
+    let missing = "com.reclip.missing.\(UUID())"
+    var meta = PreviewMetadata(filePaths: [url.path])
+    var item = ClipItem(contentHash: "file", contentType: .file, title: "notes.txt", sourceBundleID: missing,
+                        previewMetaJSON: meta.toJSONString(), byteSize: 5)
+    let card = ClipCardViewItem()
+    let view = card.view
+    card.configure(with: item, index: 0, storage: db)
+    let name = try #require(descendants(NSTextField.self, in: view).first { $0.stringValue == "notes.txt" })
+    let body = try #require(name.superview)
+    let icon = try #require(body.subviews.compactMap { $0 as? NSImageView }.first { !$0.isHidden })
+    let placeholder = try #require(icon.image)
+    let extractor = AppIconColorExtractor.shared
+    for _ in 0..<100 where icon.image === placeholder || extractor.cachedAppearance(forBundleID: missing) == nil {
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(icon.image != nil && icon.image !== placeholder)
+    let cached = try #require(extractor.cachedAppearance(forBundleID: missing))
+    #expect(cached.icon == nil && cached.accent == nil)
+
+    // 同一条记录改为仅保留引用时，前一次异步图标查询不应再更新卡片。
+    card.configure(with: item, index: 0, storage: db)
+    meta.fileReferenceOnly = true
+    item.previewMetaJSON = meta.toJSONString()
+    card.configure(with: item, index: 0, storage: db)
+    let genericIcon = try #require(icon.image)
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(icon.image === genericIcon)
+}
+
+@MainActor
 @Test("Image file cards respect capture settings on initial copy and subsequent merges")
 func fileImageCapture() async throws {
     _ = NSApplication.shared
@@ -322,6 +426,26 @@ func imageCaption() throws {
     let key = try #require(labels.first { $0.stringValue == "⌘1" })
     #expect(frame.width > 0 && frame.maxX < key.convert(key.bounds, to: view).minX)
     #expect(frame == caption.convert(caption.bounds, to: view))
+}
+
+@MainActor
+@Test("Log previews stop after twelve lines and keep the original character count")
+func boundedLogPreview() throws {
+    _ = NSApplication.shared
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let db = try DatabaseManager(baseDirectory: dir)
+    let text = String(repeating: "日志行\r\n", count: 50_000)
+    let item = ClipItem(contentHash: "log", contentType: .code, title: "Log", plainText: text,
+                        previewMetaJSON: PreviewMetadata(charCount: text.count).toJSONString(), byteSize: Int64(text.utf8.count))
+    let card = ClipCardViewItem()
+    let view = card.view
+    card.configure(with: item, index: 0, storage: db)
+    let labels = descendants(NSTextField.self, in: view)
+    let preview = try #require(labels.first { $0.stringValue.hasPrefix("日志行") })
+    #expect(preview.stringValue.split(whereSeparator: \.isNewline).count == 12)
+    #expect(preview.stringValue.hasSuffix("…"))
+    #expect(labels.contains { $0.stringValue == "\(text.count) 个字符" })
 }
 
 @MainActor

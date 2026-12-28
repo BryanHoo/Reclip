@@ -34,6 +34,10 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
         config.foreignKeysEnabled = true
         config.prepareDatabase { db in
             db.add(function: PinyinSearch.indexFunction)
+            // 老记录可能缺少字符数。沿用采集时的 Swift 字符计数，避免把组合表情和 CRLF 拆开。
+            db.add(function: DatabaseFunction("reclip_char_count", argumentCount: 1, pure: true) { values in
+                String.fromDatabaseValue(values[0])?.count
+            })
             try db.execute(sql: "PRAGMA journal_mode = WAL;")
             try db.execute(sql: "PRAGMA synchronous = NORMAL;")
         }
@@ -354,6 +358,36 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
         }
     }
 
+    // 只限制返回给卡片的列，全文检索、筛选、排序和分页仍基于同一份原始记录。
+    private static let shelfColumns = """
+        ci.id, ci.content_hash, ci.content_type, ci.title,
+        substr(ci.plain_text, 1, 2048) AS plain_text, NULL AS ocr_text,
+        coalesce(ci.ocr_text > '', 0) AS has_ocr,
+        CASE WHEN ci.content_type IN ('text', 'code', 'rtf', 'html')
+            AND CASE WHEN json_valid(ci.preview_meta_json)
+                     THEN json_extract(ci.preview_meta_json, '$.charCount') END IS NULL
+            THEN reclip_char_count(ci.plain_text) END AS legacy_count,
+        ci.source_bundle_id, ci.source_app_name, ci.preview_meta_json, ci.thumbnail_path,
+        ci.byte_size, ci.created_at, ci.last_copied_at, ci.duplicate_count
+        """
+
+    private static func shelfClip(from row: Row) -> ShelfClip {
+        var item = clipItem(from: row)
+        if let count: Int = row["legacy_count"] {
+            var meta = item.previewMeta
+            meta.charCount = count
+            item.previewMetaJSON = meta.toJSONString()
+        }
+        return ShelfClip(preview: item, hasOCR: row["has_ocr"])
+    }
+
+    public func fetchShelfItem(id: String) throws -> ShelfClip? {
+        try dbPool.read { db in
+            try Row.fetchOne(db, sql: "SELECT \(Self.shelfColumns) FROM clip_items ci WHERE ci.id = ?", arguments: [id])
+                .map(Self.shelfClip(from:))
+        }
+    }
+
     public func fetchHistory(limit: Int = 100, offset: Int = 0, contentType: ContentType? = nil) throws -> [ClipItem] {
         try searchClips(query: "", contentType: contentType, limit: limit, offset: offset)
     }
@@ -376,9 +410,25 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
         offset: Int = 0,
         fromEnd: Bool = false
     ) throws -> [ClipItem] {
+        try searchRows(columns: "ci.*", query: query, contentType: contentType, pinboardID: pinboardID,
+                       sourceApp: sourceApp, limit: limit, offset: offset, fromEnd: fromEnd).map(Self.clipItem(from:))
+    }
+
+    public func searchShelfClips(
+        query: String, contentType: ContentType? = nil, pinboardID: String? = nil,
+        sourceApp: String? = nil, limit: Int = 100, offset: Int = 0, fromEnd: Bool = false
+    ) throws -> [ShelfClip] {
+        try searchRows(columns: Self.shelfColumns, query: query, contentType: contentType, pinboardID: pinboardID,
+                       sourceApp: sourceApp, limit: limit, offset: offset, fromEnd: fromEnd).map(Self.shelfClip(from:))
+    }
+
+    private func searchRows(
+        columns: String, query: String, contentType: ContentType?, pinboardID: String?,
+        sourceApp: String?, limit: Int, offset: Int, fromEnd: Bool
+    ) throws -> [Row] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return try dbPool.read { db in
-            var sql = "SELECT ci.* FROM clip_items ci"
+            var sql = "SELECT \(columns) FROM clip_items ci"
             var filters: [String] = []
             var arguments: [DatabaseValueConvertible] = []
             if let pinboardID {
@@ -423,7 +473,7 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
             }
             sql += " LIMIT ? OFFSET ?"
             arguments.append(contentsOf: [limit, offset])
-            return try Row.fetchAll(db, sql: sql, arguments: StatementArguments(arguments)).map(Self.clipItem(from:))
+            return try Row.fetchAll(db, sql: sql, arguments: StatementArguments(arguments))
         }
     }
 

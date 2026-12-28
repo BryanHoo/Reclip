@@ -91,9 +91,10 @@ public final class ShelfWindowController: NSObject {
     private var loadingFromEnd = false
     private var hasMore = false
     private var loadedScope: (String, ContentType?, String?, String?) = ("", nil, nil, nil)
-    private var items: [ClipItem] = []
+    private var items: [ShelfClip] = []
     private var boardIDsByItemID: [String: Set<String>] = [:]
     private var reloadTask: Task<Void, Never>?
+    private var itemTask: Task<Void, Never>?
     private var historyTask: Task<Void, Never>?
     private var pendingPaste: (index: Int?, mode: PasteMode, simulate: Bool)?
     private var selectedIndex: Int = 0
@@ -718,7 +719,7 @@ public final class ShelfWindowController: NSObject {
     }
 
     public func reloadIfVisible() {
-        if panel.isVisible && pendingPaste == nil {
+        if panel.isVisible && pendingPaste == nil && itemTask == nil {
             reloadItems()
         }
     }
@@ -733,7 +734,7 @@ public final class ShelfWindowController: NSObject {
         guard let index = items.firstIndex(where: { $0.id == itemID }) else { return }
         let original = items[index]
         Task { [weak self, storage] in
-            let updated = await Task.detached { try? storage.fetchItem(id: itemID) }.value
+            let updated = await Task.detached { try? storage.fetchShelfItem(id: itemID) }.value
             guard let self, let updated, self.panel.isVisible, self.reloadTask == nil,
                   self.items.indices.contains(index), self.items[index] == original else { return }
             self.items[index] = updated
@@ -744,6 +745,8 @@ public final class ShelfWindowController: NSObject {
     private func cancelReload() {
         reloadTask?.cancel()
         reloadTask = nil
+        itemTask?.cancel()
+        itemTask = nil
         pendingPaste = nil
     }
 
@@ -775,14 +778,14 @@ public final class ShelfWindowController: NSObject {
                 // 多读一条判断是否还有下一页，避免每次键入都先统计所有匹配项。
                 // 翻页重读上一页末条。页间若有新增、删除或置顶，不能直接拼接偏移后的结果。
                 let overlap = boundary == nil ? 0 : 1
-                var clips = try storage.searchClips(query: query, contentType: type, pinboardID: board,
-                                                    sourceApp: source, limit: limit + 1 + overlap,
-                                                    offset: offset - overlap, fromEnd: backwards)
+                var clips = try storage.searchShelfClips(query: query, contentType: type, pinboardID: board,
+                                                         sourceApp: source, limit: limit + 1 + overlap,
+                                                         offset: offset - overlap, fromEnd: backwards)
                 let shifted = boundary != nil && clips.first?.id != boundary
                 if shifted {
-                    clips = try storage.searchClips(query: query, contentType: type, pinboardID: board,
-                                                    sourceApp: source, limit: offset + limit + 1, offset: 0,
-                                                    fromEnd: backwards)
+                    clips = try storage.searchShelfClips(query: query, contentType: type, pinboardID: board,
+                                                         sourceApp: source, limit: offset + limit + 1, offset: 0,
+                                                         fromEnd: backwards)
                 } else if overlap > 0 {
                     clips.removeFirst()
                 }
@@ -893,7 +896,8 @@ public final class ShelfWindowController: NSObject {
     }
 
     private func loadMoreIfNeeded(at index: Int) {
-        guard hasMore, reloadTask == nil, loadingFromEnd ? index < 6 : index >= items.count - 6 else { return }
+        guard hasMore, reloadTask == nil, itemTask == nil,
+              loadingFromEnd ? index < 6 : index >= items.count - 6 else { return }
         loadItems(append: true)
     }
 
@@ -973,8 +977,11 @@ public final class ShelfWindowController: NSObject {
             return true
 
         case .toggleQuickLook:
-            if reloadTask == nil, selectedIndex >= 0, selectedIndex < items.count {
-                quickLookController.togglePreview(for: items[selectedIndex])
+            if itemTask != nil {
+                itemTask?.cancel()
+                itemTask = nil
+            } else {
+                withFullItem(at: selectedIndex, perform: quickLookController.togglePreview)
             }
             return true
 
@@ -1103,19 +1110,51 @@ public final class ShelfWindowController: NSObject {
         panel.orderOut(nil)
     }
 
+    // 列表只保留短预览。原文读取失败、记录已改变或面板已经关闭时，不能退回预览内容执行操作。
+    func withFullItem(at index: Int, writesClipboard: Bool = false, perform: @escaping (ClipItem) -> Void) {
+        guard !isScreenSharingMode, reloadTask == nil, items.indices.contains(index) else { return }
+        let clip = items[index]
+        let changeCount = writesClipboard ? NSPasteboard.general.changeCount : nil
+        itemTask?.cancel()
+        itemTask = Task { [weak self, storage] in
+            let result = await Task.detached(priority: .userInitiated) { try storage.fetchItem(id: clip.id) }.result
+            guard let self, !Task.isCancelled else { return }
+            self.itemTask = nil
+            guard case let .success(item) = result else {
+                ToastHUD.shared.show(message: "无法读取原始记录，请稍后重试", duration: 2)
+                return
+            }
+            guard let item, item.contentHash == clip.preview.contentHash else {
+                self.reloadItems()
+                ToastHUD.shared.show(message: "记录已变更或删除，请重新选择", duration: 2)
+                return
+            }
+            if let changeCount, changeCount != NSPasteboard.general.changeCount {
+                ToastHUD.shared.show(message: "剪贴板内容已变化，已取消操作", duration: 2)
+                return
+            }
+            perform(item)
+        }
+    }
+
     // 回车、数字快捷键和双击使用默认动作；Shift 纯文本、复制和右键菜单仍按明确指令执行。
     private func performCardAction(at index: Int, mode: PasteMode, simulatePaste: Bool) {
         guard items.indices.contains(index) else { return }
         if simulatePaste && mode == .originalFormat {
-            pasteItem(at: index, mode: defaultPasteAction.mode(for: items[index]), simulatePaste: defaultPasteAction != .copyOnly)
+            pasteItem(at: index, mode: defaultPasteAction.mode(for: items[index].preview), simulatePaste: defaultPasteAction != .copyOnly)
         } else {
             pasteItem(at: index, mode: mode, simulatePaste: simulatePaste)
         }
     }
 
     private func pasteItem(at index: Int, mode: PasteMode, simulatePaste: Bool) {
-        guard reloadTask == nil, !isAnimatingPaste, index >= 0, index < items.count else { return }
-        let item = items[index]
+        guard !isAnimatingPaste else { return }
+        withFullItem(at: index, writesClipboard: true) { [weak self] item in
+            self?.paste(item, at: index, mode: mode, simulatePaste: simulatePaste)
+        }
+    }
+
+    private func paste(_ item: ClipItem, at index: Int, mode: PasteMode, simulatePaste: Bool) {
         let targetApp = previousFrontmostApp
 
         let performPaste: @MainActor () -> Void = { [weak self] in
@@ -1211,7 +1250,7 @@ public final class ShelfWindowController: NSObject {
         guard reloadTask == nil else { return nil }
         guard index >= 0, index < items.count else { return nil }
         selectItem(at: index, scrollToVisible: false, animated: false)
-        let item = items[index]
+        let item = items[index].preview
         let menu = NSMenu()
 
         let pasteOrig = NSMenuItem(title: "原格式粘贴", action: #selector(ctxPasteOriginal(_:)), keyEquivalent: "")
@@ -1229,7 +1268,7 @@ public final class ShelfWindowController: NSObject {
         copyOnly.tag = index
         menu.addItem(copyOnly)
 
-        if let ocr = item.ocrText, !ocr.isEmpty {
+        if items[index].hasOCR {
             let copyOCR = NSMenuItem(title: "复制图片中的文字 (OCR)", action: #selector(ctxCopyOCRText(_:)), keyEquivalent: "")
             copyOCR.target = self
             copyOCR.tag = index
@@ -1340,17 +1379,17 @@ public final class ShelfWindowController: NSObject {
     }
 
     @objc private func ctxCopyOCRText(_ sender: NSMenuItem) {
-        guard sender.tag >= 0, sender.tag < items.count,
-              let ocr = items[sender.tag].ocrText, !ocr.isEmpty else { return }
-        let pb = NSPasteboard.general
-        pb.clearContents()
-        pb.setString(ocr, forType: .string)
-        ToastHUD.shared.show(message: "已复制图片识别文字（\(ocr.count) 字符）", duration: 1.8)
+        withFullItem(at: sender.tag, writesClipboard: true) { item in
+            guard let ocr = item.ocrText, !ocr.isEmpty else { return }
+            let pb = NSPasteboard.general
+            pb.clearContents()
+            pb.setString(ocr, forType: .string)
+            ToastHUD.shared.show(message: "已复制图片识别文字（\(ocr.count) 字符）", duration: 1.8)
+        }
     }
 
     @objc private func ctxQuickLook(_ sender: NSMenuItem) {
-        guard !isScreenSharingMode, items.indices.contains(sender.tag) else { return }
-        quickLookController.showPreview(for: items[sender.tag])
+        withFullItem(at: sender.tag, perform: quickLookController.showPreview)
     }
 
     @objc private func ctxTogglePinboard(_ sender: NSMenuItem) {
@@ -1387,7 +1426,7 @@ public final class ShelfWindowController: NSObject {
     @objc private func ctxRenameTitle(_ sender: NSMenuItem) {
         let index = sender.tag
         guard index >= 0, index < items.count else { return }
-        let item = items[index]
+        let item = items[index].preview
 
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
@@ -1411,9 +1450,10 @@ public final class ShelfWindowController: NSObject {
     }
 
     @objc private func ctxEditPlainText(_ sender: NSMenuItem) {
-        guard sender.tag >= 0, sender.tag < items.count else { return }
-        let item = items[sender.tag]
+        withFullItem(at: sender.tag, perform: editPlainText)
+    }
 
+    private func editPlainText(_ item: ClipItem) {
         let alert = NSAlert()
         alert.messageText = "编辑纯文本内容"
         alert.informativeText = "修改后仅保留纯文本，原有格式将被移除。"
@@ -1570,7 +1610,7 @@ extension ShelfWindowController: NSCollectionViewDataSource, NSCollectionViewDel
 
         let idx = indexPath.item
         if idx < items.count {
-            let item = items[idx]
+            let item = items[idx].preview
             // 只有看板视图使用看板色，历史中的收藏仍显示来源和时间。
             let itemPinboardColorHex = selectedPinboardID.flatMap { id in
                 pinboards.first { $0.id == id }?.colorHex

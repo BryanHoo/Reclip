@@ -7,12 +7,22 @@ public final class AppIconColorExtractor: Sendable {
 
     private struct CacheState: @unchecked Sendable {
         var accentHexByBundleID: [String: String] = [:]
-        var iconByBundleID: [String: NSImage] = [:]
+        var iconByBundleID: [String: NSImage?] = [:]
     }
 
     private let cache = OSAllocatedUnfairLock(initialState: CacheState())
 
     private init() {}
+
+    /// 外层 nil 表示尚未查询，内层 nil 表示已确认应用不存在。卡片配置时只读缓存。
+    package func cachedAppearance(forBundleID bundleID: String) -> (icon: NSImage?, accent: String?)? {
+        cache.withLock { state in
+            guard let icon = state.iconByBundleID[bundleID] else { return nil }
+            let accent = state.accentHexByBundleID[bundleID]
+            guard icon == nil || accent != nil else { return nil }
+            return (icon, accent)
+        }
+    }
 
     public func icon(forBundleID bundleID: String?) -> NSImage? {
         guard let bundleID else { return nil }
@@ -20,6 +30,7 @@ public final class AppIconColorExtractor: Sendable {
             return cached
         }
         guard let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else {
+            cache.withLock { $0.iconByBundleID[bundleID] = .some(nil) }
             return nil
         }
         let icon = NSWorkspace.shared.icon(forFile: appURL.path)
@@ -40,7 +51,7 @@ public final class AppIconColorExtractor: Sendable {
         let hex = extractDominantHex(from: targetIcon) ?? "#7A7A80"
         cache.withLock {
             $0.accentHexByBundleID[bundleID] = hex
-            if $0.iconByBundleID[bundleID] == nil {
+            if $0.iconByBundleID[bundleID] == nil || existingIcon != nil {
                 $0.iconByBundleID[bundleID] = targetIcon
             }
         }

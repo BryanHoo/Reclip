@@ -81,6 +81,36 @@ struct ClipStorageTests {
         #expect(try db.pinboardIDs(forItemID: item.id) == [target.id])
     }
 
+    @Test("Shelf queries search complete records but only return previews, including after OCR refresh")
+    func shelfSearchProjection() throws {
+        let (db, dir) = try makeTempDB()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        // 模拟未保存字符数的旧记录，组合字符和 CRLF 的计数应与采集时一致。
+        let text = String(repeating: "👩‍💻e\u{301}\r\n", count: 2_000) + "正文末尾"
+        let item = try db.upsertClip(NewClipPayload(contentHash: "legacy", contentType: .code,
+            title: "Log", plainText: text, sourceAppName: "Notes", previewMeta: PreviewMetadata(customTitle: "charCount"),
+            representations: [])).item
+        let board = try db.createPinboard(name: "Work", itemID: item.id)
+        let result = try db.searchShelfClips(query: "正文末尾", contentType: .code, pinboardID: board.id,
+                                             sourceApp: "Notes", limit: 1, fromEnd: true)
+        let card = try #require(result.first)
+        #expect(card.id == item.id)
+        #expect(card.preview.plainText?.unicodeScalars.count == 2048)
+        #expect(card.preview.previewMeta.charCount == text.count)
+        #expect(!card.hasOCR)
+        let ocr = String(repeating: "recognized ", count: 5_000) + "识别末尾"
+        try db.updateOCRText(itemID: item.id, ocrText: ocr)
+        let refreshed = try #require(try db.fetchShelfItem(id: item.id))
+        #expect(refreshed.hasOCR)
+        #expect(refreshed.preview.ocrText == nil)
+        #expect(refreshed.preview.plainText == card.preview.plainText)
+        #expect(try db.searchShelfClips(query: "识别末尾").map(\.id) == [item.id])
+        let full = try #require(try db.searchClips(query: "识别末尾").first)
+        #expect(full.plainText == text)
+        #expect(full.ocrText == ocr)
+        #expect(full.previewMeta.charCount == nil)
+    }
+
     @Test("Plain edits replace stale paste formats and preserve unmodified rich text")
     func editRichText() throws {
         let (db, dir) = try makeTempDB()
