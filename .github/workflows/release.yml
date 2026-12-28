@@ -45,11 +45,8 @@ jobs:
       - name: Test and build Reclip
         run: |
           ./scripts/run-tests.sh
-          # 这五项剪贴板轮询测试在 Intel 托管机上失败，已用此标签在实体 Mac 上验证。
-          # Intel 托管机首次查询文件图标耗时较长，仅延长该测试的等待时间，保留原断言。
-          sed -i '' '/where icon.image === placeholder/s/0..<100 /0..<1500 /' Tests/ReclipTests/ShelfTests.swift
-          swift test --no-parallel --skip 'pausedMonitor|promisedImage|captureSettings|shelfScreenSharing|fileImageCapture'
-          git restore -- Tests/ReclipTests/ShelfTests.swift
+          # 这六项剪贴板和文件图标测试在 Intel 托管机上失败，已用此标签在实体 Mac 上验证。
+          swift test --no-parallel --skip 'pausedMonitor|promisedImage|captureSettings|shelfScreenSharing|fileImageCapture|fileCardIcons'
           # Intel 运行器交叉编译 arm64 安装包，打包完成后恢复原脚本。
           sed -i '' 's/swift build/swift build --triple arm64-apple-macosx14.0/g' scripts/bundle-app.sh
           ./scripts/bundle-app.sh --release
