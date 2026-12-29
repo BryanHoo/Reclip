@@ -60,72 +60,61 @@ public final class AppIconColorExtractor: Sendable {
 
     private func extractDominantHex(from image: NSImage) -> String? {
         let size = 24
-        guard let rep = NSBitmapImageRep(
-            bitmapDataPlanes: nil,
-            pixelsWide: size,
-            pixelsHigh: size,
-            bitsPerSample: 8,
-            samplesPerPixel: 4,
-            hasAlpha: true,
-            isPlanar: false,
-            colorSpaceName: .deviceRGB,
-            bytesPerRow: 0,
-            bitsPerPixel: 0
-        ) else {
-            return nil
-        }
+        var rect = CGRect(x: 0, y: 0, width: size, height: size)
+        guard let icon = image.cgImage(forProposedRect: &rect, context: nil, hints: nil),
+              let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
 
-        NSGraphicsContext.saveGraphicsState()
-        if let ctx = NSGraphicsContext(bitmapImageRep: rep) {
-            NSGraphicsContext.current = ctx
-            ctx.imageInterpolation = .high
-            image.draw(in: NSRect(x: 0, y: 0, width: size, height: size))
+        // 采集和卡片加载都在后台取色。使用独立的 sRGB 位图，避免切换 AppKit 绘图上下文。
+        // CGContext 只在缓冲区地址有效的闭包中使用，离开后再读取 RGBA 分量。
+        var pixels = [UInt8](repeating: 0, count: size * size * 4)
+        let rendered = pixels.withUnsafeMutableBytes { buffer in
+            guard let context = CGContext(data: buffer.baseAddress, width: size, height: size,
+                bitsPerComponent: 8, bytesPerRow: size * 4, space: space,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            context.interpolationQuality = .high
+            context.draw(icon, in: CGRect(x: 0, y: 0, width: size, height: size))
+            return true
         }
-        NSGraphicsContext.restoreGraphicsState()
+        guard rendered else { return nil }
 
-        // Bucket saturated hues (12 buckets) + track dark/monochrome dominance
         var hueBuckets: [(r: Double, g: Double, b: Double, weight: Double)] = Array(repeating: (0, 0, 0, 0), count: 12)
         var darkPixelWeight: Double = 0
         var totalOpaqueWeight: Double = 0
 
-        for y in 0..<size {
-            for x in 0..<size {
-                guard let color = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
-                let alpha = Double(color.alphaComponent)
-                guard alpha > 0.5 else { continue }
+        for i in stride(from: 0, to: pixels.count, by: 4) {
+            let opacity = Double(pixels[i + 3])
+            let alpha = opacity / 255
+            guard alpha > 0.5 else { continue }
+            totalOpaqueWeight += alpha
 
-                let r = Double(color.redComponent)
-                let g = Double(color.greenComponent)
-                let b = Double(color.blueComponent)
-                let maxC = max(r, g, b)
-                let minC = min(r, g, b)
-                let sat = maxC > 0 ? (maxC - minC) / maxC : 0
-                let lum = 0.299 * r + 0.587 * g + 0.114 * b
-
-                totalOpaqueWeight += alpha
-
-                // Ignore pure white icon frames/backgrounds
-                if lum > 0.90 && sat < 0.12 { continue }
-
-                if lum < 0.22 && sat < 0.25 {
-                    darkPixelWeight += alpha
-                    continue
-                }
-
-                if sat >= 0.18 {
-                    var h: CGFloat = 0
-                    var s: CGFloat = 0
-                    var br: CGFloat = 0
-                    var a: CGFloat = 0
-                    color.getHue(&h, saturation: &s, brightness: &br, alpha: &a)
-                    let bucket = min(11, max(0, Int(Double(h) * 12.0)))
-                    let weight = (0.3 + sat * 2.2) * alpha
-                    hueBuckets[bucket].r += r * weight
-                    hueBuckets[bucket].g += g * weight
-                    hueBuckets[bucket].b += b * weight
-                    hueBuckets[bucket].weight += weight
-                }
+            // 还原预乘的颜色，避免半透明图标偏暗。沿用原来的 12 个色相区间和深色权重。
+            let r = Double(pixels[i]) / opacity
+            let g = Double(pixels[i + 1]) / opacity
+            let b = Double(pixels[i + 2]) / opacity
+            let peak = max(r, g, b)
+            let delta = peak - min(r, g, b)
+            let sat = peak > 0 ? delta / peak : 0
+            let lum = 0.299 * r + 0.587 * g + 0.114 * b
+            if lum < 0.22 && sat < 0.25 {
+                darkPixelWeight += alpha
+                continue
             }
+            guard sat >= 0.18 else { continue }
+
+            let hue: Double
+            if peak == r {
+                hue = (g - b) / delta + (g < b ? 6 : 0)
+            } else if peak == g {
+                hue = (b - r) / delta + 2
+            } else {
+                hue = (r - g) / delta + 4
+            }
+            let bucket = min(11, Int(hue * 2))
+            let weight = (0.3 + sat * 2.2) * alpha
+            hueBuckets[bucket].r += r * weight
+            hueBuckets[bucket].g += g * weight
+            hueBuckets[bucket].b += b * weight
+            hueBuckets[bucket].weight += weight
         }
 
         // Find strongest vivid hue bucket

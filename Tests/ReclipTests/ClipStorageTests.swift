@@ -56,6 +56,74 @@ struct ClipStorageTests {
         #expect(try Data(contentsOf: legacy) == original)
     }
 
+    // 独立连接先取得写锁，待被测操作开始后再提交，让读快照能看到提交前的记录。
+    private func duringWrite<T: Sendable>(in db: DatabaseManager,
+        edit: @escaping @Sendable (Database) throws -> Void,
+        operation: @escaping @Sendable () throws -> T) async throws -> T {
+        let other = try DatabaseQueue(path: db.databaseURL.path)
+        let started = DispatchSemaphore(value: 0)
+        let work = try await other.write { connection in
+            try edit(connection)
+            let task = Task.detached {
+                started.signal()
+                return try operation()
+            }
+            try #require(started.wait(timeout: .now() + 2) == .success)
+            Thread.sleep(forTimeInterval: 0.15)
+            return task
+        }
+        return try await work.value
+    }
+
+    @Test("A capture survives a short write lock held by a second SQLite connection")
+    func captureDuringWriteLock() async throws {
+        let (db, dir) = try makeTempDB()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let saved = try await duringWrite(in: db, edit: { connection in
+            try connection.execute(sql: "UPDATE pinboards SET sort_order = sort_order")
+        }) {
+            try db.upsertClip(NewClipPayload(contentHash: "busy", contentType: .text,
+                title: "busy", plainText: "busy", representations: []))
+        }
+        #expect(try db.fetchHistory().map(\.id) == [saved.item.id])
+    }
+
+    @Test("Rebuilding image fingerprints preserves an edit committed during the scan")
+    func editDuringRebuild() async throws {
+        let (db, dir) = try makeTempDB()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let png = makeSamplePNG()
+        let item = try db.upsertClip(NewClipPayload(contentHash: "photo", contentType: .image,
+            title: "photo", representations: [.init(uti: "public.png", data: png)]),
+            policy: .init(deduplicateImagesByPixels: false)).item
+        try await duringWrite(in: db, edit: { connection in
+            try connection.execute(sql: "UPDATE clip_items SET preview_meta_json = ? WHERE id = ?",
+                arguments: [PreviewMetadata(customTitle: "new").toJSONString(), item.id])
+        }) {
+            try db.rebuildDedupKeys(policy: .default)
+        }
+        let meta = try #require(db.fetchItem(id: item.id)?.previewMeta)
+        #expect(meta.customTitle == "new")
+        #expect(meta.imagePixelHash == ImagePixelHasher.pixelHash(from: png))
+    }
+
+    @Test("A scan with current fingerprints needs no write lock")
+    func cachedScanDuringWriteLock() throws {
+        let (db, dir) = try makeTempDB()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let policy = DeduplicationPolicy(strategy: .disabled)
+        for text in ["sample", " sample "] {
+            _ = try db.upsertClip(NewClipPayload(contentHash: text, contentType: .text,
+                title: text, plainText: text, representations: []), policy: policy)
+        }
+        try db.rebuildDedupKeys(policy: policy)
+        let other = try DatabaseQueue(path: db.databaseURL.path)
+        try other.write { connection in
+            try connection.execute(sql: "UPDATE pinboards SET sort_order = sort_order")
+            #expect(try db.scanDuplicates(policy: policy).totalDuplicateItemCount == 1)
+        }
+    }
+
     @Test("Moving a card keeps the source on failure and handles existing membership")
     func movePinboardItem() throws {
         let (db, dir) = try makeTempDB()
@@ -153,6 +221,28 @@ struct ClipStorageTests {
             plainText: " a ", representations: []), policy: relaxed)
         #expect(try db.scanDuplicates(policy: strict).totalDuplicateItemCount == 1)
         #expect(try db.scanDuplicates(policy: relaxed).totalDuplicateItemCount == 2)
+    }
+
+    @Test("Concurrent duplicate scans each use the requested matching rules")
+    func concurrentDuplicateScans() async throws {
+        let (db, dir) = try makeTempDB()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        for text in ["one", " one "] {
+            _ = try db.upsertClip(NewClipPayload(contentHash: text, contentType: .text,
+                title: text, plainText: text, representations: []), policy: .init(strategy: .disabled))
+        }
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for ignoreWhitespace in [false, true] {
+                group.addTask {
+                    let policy = DeduplicationPolicy(ignoreWhitespaceDifferences: ignoreWhitespace)
+                    for _ in 0..<10 {
+                        let report = try db.scanDuplicates(policy: policy)
+                        #expect(report.totalDuplicateItemCount == (ignoreWhitespace ? 1 : 0))
+                    }
+                }
+            }
+            try await group.waitForAll()
+        }
     }
 
     @Test("A stale duplicate scan cannot merge edited cards", arguments: [true, false])

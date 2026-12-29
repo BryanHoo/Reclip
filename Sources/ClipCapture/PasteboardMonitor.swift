@@ -2,6 +2,7 @@ import AppKit
 import ClipCore
 import ClipStorage
 import Foundation
+import ImageIO
 import os
 
 enum WeChatImage {
@@ -13,6 +14,12 @@ enum WeChatImage {
 }
 
 public final class PasteboardMonitor: @unchecked Sendable {
+    private static let imageAliases: [NSPasteboard.PasteboardType: [String]] = [
+        .png: ["Apple PNG pasteboard type"],
+        .tiff: ["NeXT TIFF v4.0 pasteboard type", "NSTIFFPboardType"]
+    ]
+    private static let imageTypes = Set(ClipboardImage.utis + imageAliases.values.joined() + ["public.image"])
+
     private static let allowedUTIs: [NSPasteboard.PasteboardType] = [
         NSPasteboard.PasteboardType("public.utf8-plain-text"),
         NSPasteboard.PasteboardType("public.rtf"),
@@ -178,7 +185,7 @@ public final class PasteboardMonitor: @unchecked Sendable {
         // 只读取文件承诺旁已有的内容，不向来源应用请求生成文件。
         if rawTypes.contains(Self.promisedUTI) && !rawTypes.contains("public.file-url")
             && !rawTypes.contains("public.utf8-plain-text")
-            && !(settings.captureImages && rawTypes.contains(where: ClipboardImage.utis.contains)) {
+            && !(settings.captureImages && rawTypes.contains(where: Self.imageTypes.contains)) {
             return
         }
 
@@ -201,7 +208,7 @@ public final class PasteboardMonitor: @unchecked Sendable {
             guard let self, self.state.withLock({ $0.generation == generation }) else { return }
             self.ingest(snapshot: snapshot.representations, fallback: snapshot.fallback,
                         preserveRichText: settings.preserveRichText, captureImages: settings.captureImages,
-                        hasImageType: rawTypes.contains(where: ClipboardImage.utis.contains),
+                        hasImageType: rawTypes.contains(where: Self.imageTypes.contains),
                         fileURLs: snapshot.fileURLs,
                         bundleID: bundleID, appName: appName, timestamp: timestamp)
         }
@@ -215,15 +222,22 @@ public final class PasteboardMonitor: @unchecked Sendable {
         var imageOnly = false
         if rawTypes.contains("public.file-url") {
             // 微信复制单张消息图片时还会提供临时文件地址。只保存图片，避免回贴时输入框选中路径。
-            let hasWeChatImage = bundleID == WeChatImage.bundleID && rawTypes.contains(where: ClipboardImage.utis.contains)
+            let hasWeChatImage = bundleID == WeChatImage.bundleID && rawTypes.contains(where: imageTypes.contains)
             guard settings.captureFiles || (hasWeChatImage && settings.captureImages) else { return nil }
             fileURLs = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
             imageOnly = hasWeChatImage && WeChatImage.isSingleImage(fileURLs.map(\.path))
             guard imageOnly ? settings.captureImages : settings.captureFiles else { return nil }
         }
 
+        // AppKit 常同时公布标准名称和旧名称。只读取一次，入库前统一为标准 UTI，
+        // 让去重、OCR、预览和粘贴共用同一套格式优先级。
+        func declaredType(_ type: NSPasteboard.PasteboardType) -> NSPasteboard.PasteboardType? {
+            if rawTypes.contains(type.rawValue) { return type }
+            guard let alias = imageAliases[type]?.first(where: rawTypes.contains) else { return nil }
+            return .init(alias)
+        }
         for allowedType in Self.allowedUTIs {
-            guard rawTypes.contains(allowedType.rawValue) else { continue }
+            guard let sourceType = declaredType(allowedType) else { continue }
             let uti = allowedType.rawValue
             let isImage = ClipboardImage.utis.contains(uti)
             if imageOnly && !isImage { continue }
@@ -232,12 +246,23 @@ public final class PasteboardMonitor: @unchecked Sendable {
                 && representations.first?.uti == "public.utf8-plain-text" { continue }
             // PNG 排在 TIFF 前面，避免请求来源应用即时生成大幅 TIFF。损坏的 PNG 不阻止回退。
             if allowedType == .tiff, representations.contains(where: { $0.uti == "public.png" }) { continue }
-            guard let data = pb.data(forType: allowedType), !data.isEmpty else { continue }
+            guard let data = pb.data(forType: sourceType), !data.isEmpty else { continue }
             guard data.count <= ClioConstants.maxSingleRepresentationBytes else { continue }
 
-            if allowedType == .png, rawTypes.contains("public.tiff"),
+            if allowedType == .png, declaredType(.tiff) != nil,
                !ClipboardImageEncoding.isValidPNG(data) { continue }
             representations.append(ClipRepresentationInput(uti: uti, data: data))
+        }
+
+        // public.image 不保证实际编码。只有缺少具体图片时才向来源请求数据，
+        // 按文件头识别支持的格式，避免把未知字节当成 PNG 或重复采集同一张图。
+        if settings.captureImages, rawTypes.contains("public.image"),
+           !representations.contains(where: { ClipboardImage.utis.contains($0.uti) }),
+           let data = pb.data(forType: .init("public.image")), !data.isEmpty,
+           data.count <= ClioConstants.maxSingleRepresentationBytes,
+           let source = CGImageSourceCreateWithData(data as CFData, nil),
+           let uti = CGImageSourceGetType(source) as String?, ClipboardImage.utis.contains(uti) {
+            representations.append(.init(uti: uti, data: data))
         }
 
         if imageOnly {

@@ -18,6 +18,8 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
     private let dbPool: DatabasePool
     // 文件先落盘、引用后提交。统一在进入数据库前加锁，避免 GC 在两步之间误删文件。
     private let mediaLock = NSLock()
+    // 启动补齐和设置页扫描共用一套指纹。只串行化这两条路径，采集和编辑仍能并发写入。
+    private let dedupLock = NSLock()
 
     public static func defaultBaseDirectory() -> URL {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
@@ -32,14 +34,15 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
 
         var config = Configuration()
         config.foreignKeysEnabled = true
+        // 其他连接短暂占用写锁时等待提交，避免后台采集因 SQLITE_BUSY 直接丢失。
+        // DatabasePool 已在写连接上设置 WAL 和 synchronous=NORMAL。
+        config.busyMode = .timeout(5)
         config.prepareDatabase { db in
             db.add(function: PinyinSearch.indexFunction)
             // 老记录可能缺少字符数。沿用采集时的 Swift 字符计数，避免把组合表情和 CRLF 拆开。
             db.add(function: DatabaseFunction("reclip_char_count", argumentCount: 1, pure: true) { values in
                 String.fromDatabaseValue(values[0])?.count
             })
-            try db.execute(sql: "PRAGMA journal_mode = WAL;")
-            try db.execute(sql: "PRAGMA synchronous = NORMAL;")
         }
 
         self.dbPool = try DatabasePool(path: databaseURL.path, configuration: config)
@@ -292,7 +295,7 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
             if latestDedupKey == dedupKey || latestHash == contentHash {
                 return latest
             }
-            let computed = computeDedupKey(for: Self.clipItem(from: latest), db: db, policy: policy)
+            let (computed, _) = computeDedupKeyAndUpdatedMeta(for: latest, db: db, policy: policy)
             return computed == dedupKey ? latest : nil
 
         case .recent24Hours:
@@ -862,40 +865,69 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
         return true
     }
 
-    private func refreshKey(for row: Row, db: Database, policy: DeduplicationPolicy) throws {
-        let item = Self.clipItem(from: row)
-        let (key, updatedMetaJSON) = computeDedupKeyAndUpdatedMeta(for: item, db: db, policy: policy)
-        if let updatedMetaJSON {
-            try db.execute(
-                sql: "UPDATE clip_items SET dedup_key = ?, preview_meta_json = ? WHERE id = ?",
-                arguments: [key, updatedMetaJSON, item.id]
-            )
-        } else if (row["dedup_key"] as String?) != key {
-            try db.execute(
-                sql: "UPDATE clip_items SET dedup_key = ? WHERE id = ?",
-                arguments: [key, item.id]
-            )
+    private typealias KeyUpdate = (id: String, key: String, metaJSON: String?)
+
+    private func keyUpdates(db: Database, policy: DeduplicationPolicy, all: Bool) throws -> [KeyUpdate] {
+        // 游标逐条处理大文本，扫描结束后只保留需要写回的指纹和补齐的图片元数据。
+        var sql = "SELECT id, content_hash, content_type, plain_text, preview_meta_json, dedup_key FROM clip_items"
+        if !all { sql += " WHERE dedup_key IS NULL OR dedup_key = ''" }
+        let rows = try Row.fetchCursor(db, sql: sql)
+        var updates: [KeyUpdate] = []
+        while let row = try rows.next() {
+            try Task.checkCancellation()
+            let (key, metaJSON) = computeDedupKeyAndUpdatedMeta(for: row, db: db, policy: policy)
+            if metaJSON != nil || (row["dedup_key"] as String?) != key {
+                updates.append((row["id"], key, metaJSON))
+            }
         }
+        return updates
     }
 
-    private func refreshKeys(db: Database, policy: DeduplicationPolicy, all: Bool) throws {
-        let sql = all ? "SELECT * FROM clip_items" : "SELECT * FROM clip_items WHERE dedup_key IS NULL OR dedup_key = ''"
-        for row in try Row.fetchAll(db, sql: sql) {
+    private func applyKeyUpdates(_ updates: [KeyUpdate], db: Database) throws {
+        for (id, key, metaJSON) in updates {
             try Task.checkCancellation()
-            try refreshKey(for: row, db: db, policy: policy)
+            if let metaJSON {
+                try db.execute(sql: "UPDATE clip_items SET dedup_key = ?, preview_meta_json = ? WHERE id = ?",
+                               arguments: [key, metaJSON, id])
+            } else {
+                try db.execute(sql: "UPDATE clip_items SET dedup_key = ? WHERE id = ?", arguments: [key, id])
+            }
         }
     }
 
     public func rebuildDedupKeys(policy: DeduplicationPolicy) throws {
+        try dedupLock.withLock { try refreshDedupKeys(policy: policy) }
+    }
+
+    private func refreshDedupKeys(policy: DeduplicationPolicy) throws {
+        try Task.checkCancellation()
+        // 两次都在连接池的同一写连接上取值。totalChangesCount 只统计本连接的写入，
+        // data_version 只反映其他连接的提交，合起来才能识别计算期间发生的编辑或采集。
+        func revision(_ db: Database) throws -> (Int, Int?) {
+            (db.totalChangesCount, try Int.fetchOne(db, sql: "PRAGMA data_version"))
+        }
+        let before = try dbPool.writeWithoutTransaction(revision)
+        let (changed, updates) = try dbPool.read { db in
+            let changed = try storedKeyPolicy(db) != policy.keyPolicy
+            return (changed, try keyUpdates(db: db, policy: policy, all: changed))
+        }
+        guard changed || !updates.isEmpty else { return }
+
         try dbPool.write { db in
             try Task.checkCancellation()
-            let changed = try updateKeyPolicy(policy, db: db)
-            try refreshKeys(db: db, policy: policy, all: changed)
+            // 通常只需在写锁内提交结果。快照过期时沿用事务内重算，避免覆盖新备注或漏掉新记录。
+            let stale = try revision(db) != before
+            let all = try updateKeyPolicy(policy, db: db)
+            let current = stale ? try keyUpdates(db: db, policy: policy, all: all) : updates
+            try applyKeyUpdates(current, db: db)
         }
     }
 
     public func scanDuplicates(policy: DeduplicationPolicy) throws -> DuplicateScanReport {
-        try rebuildDedupKeys(policy: policy)
+        // 刷新到读取分组之间不能切换规则，否则严格匹配也可能返回宽松匹配的结果。
+        dedupLock.lock()
+        defer { dedupLock.unlock() }
+        try refreshDedupKeys(policy: policy)
         try Task.checkCancellation()
         return try dbPool.read { db in
             // 在同一读快照里统计总数、筛选重复指纹。普通单例无需加载正文或解码元数据。
@@ -1151,23 +1183,16 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
         }
     }
 
-    private func computeDedupKey(
-        for item: ClipItem,
-        db: Database,
-        policy: DeduplicationPolicy
-    ) -> String {
-        computeDedupKeyAndUpdatedMeta(for: item, db: db, policy: policy).0
-    }
-
     private func computeDedupKeyAndUpdatedMeta(
-        for item: ClipItem,
+        for row: Row,
         db: Database,
         policy: DeduplicationPolicy
     ) -> (String, String?) {
-        var meta = item.previewMeta
+        let type = ContentType(rawValue: row["content_type"]) ?? .text
+        var meta = PreviewMetadata.fromJSONString(row["preview_meta_json"])
         var updatedMetaJSON: String?
 
-        if item.contentType == .image,
+        if type == .image,
            policy.deduplicateImagesByPixels,
            meta.imagePixelHash == nil {
             let placeholders = ClipboardImage.utis.map { _ in "?" }.joined(separator: ",")
@@ -1178,7 +1203,7 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
                     WHERE item_id = ? AND uti IN (\(placeholders))
                     ORDER BY id ASC LIMIT 1
                     """,
-                arguments: StatementArguments([item.id] + ClipboardImage.utis)
+                arguments: StatementArguments([row["id"] as String] + ClipboardImage.utis)
             ) {
                 let inlineData: Data? = repRow["inline_data"]
                 let blobHash: String? = repRow["blob_hash"]
@@ -1191,12 +1216,12 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
         }
 
         let key = DeduplicationFingerprint.computeKey(
-            contentType: item.contentType,
-            plainText: item.plainText,
+            contentType: type,
+            plainText: row["plain_text"],
             previewMeta: meta,
             filePaths: meta.filePaths,
             imagePixelHash: meta.imagePixelHash,
-            fallbackHash: item.contentHash,
+            fallbackHash: row["content_hash"],
             policy: policy
         )
         return (key, updatedMetaJSON)
@@ -1497,7 +1522,8 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
 
             // 备份可能使用不同的去重规则；等原始格式就位后再按本库规则补齐指纹。
             if !insertedIDs.isEmpty {
-                try refreshKeys(db: db, policy: storedKeyPolicy(db) ?? .default, all: false)
+                let updates = try keyUpdates(db: db, policy: storedKeyPolicy(db) ?? .default, all: false)
+                try applyKeyUpdates(updates, db: db)
             }
 
             for row in srcBoards {

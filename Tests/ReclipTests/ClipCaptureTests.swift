@@ -8,6 +8,25 @@ import Testing
 
 @Suite("ClipCapture Privacy & Classification Tests")
 struct ClipCaptureTests {
+    @Test("Icon sampling preserves hue through transparency and skips transparent pixels")
+    func iconAccent() throws {
+        func accent(red: CGFloat, alpha: CGFloat) throws -> String {
+            let context = try #require(CGContext(data: nil, width: 24, height: 24, bitsPerComponent: 8,
+                bytesPerRow: 96, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.setFillColor(red: red, green: 0, blue: 0, alpha: alpha)
+            context.fill(CGRect(x: 0, y: 0, width: 24, height: 24))
+            let icon = NSImage(cgImage: try #require(context.makeImage()), size: NSSize(width: 24, height: 24))
+            return try #require(AppIconColorExtractor.shared.dominantAccentHex(
+                forBundleID: "com.reclip.test.\(UUID())", icon: icon))
+        }
+        let red = try accent(red: 1, alpha: 1)
+        #expect(red.dropFirst().prefix(2) > red.suffix(2))
+        #expect(try accent(red: 1, alpha: 0.75) == red)
+        #expect(try accent(red: 1, alpha: 0.25) == "#7A7A80")
+        #expect(try accent(red: 0, alpha: 1) == "#0B0B0D")
+    }
+
     @MainActor
     @Test("Disabling image capture strips embedded images but keeps ordinary formatted text")
     func embeddedImages() throws {
@@ -69,6 +88,35 @@ struct ClipCaptureTests {
         #expect(board.data(forType: .png) == png)
         let restored = try #require(board.data(forType: .tiff))
         #expect(NSBitmapImageRep(data: restored)?.pixelsWide == 256)
+    }
+
+    @MainActor
+    @Test("Generic and legacy clipboard images use a single known format and honor image settings")
+    func genericClipboardImages() throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let bitmap = try sampleBitmap()
+        let png = try #require(bitmap.representation(using: .png, properties: [:]))
+        let tiff = try #require(bitmap.tiffRepresentation)
+        for (type, bytes, expected) in [("public.image", png, "public.png"),
+                                        ("Apple PNG pasteboard type", png, "public.png"),
+                                        ("NeXT TIFF v4.0 pasteboard type", tiff, "public.tiff")] {
+            board.clearContents()
+            try #require(board.setData(bytes, forType: .init(type)))
+            // AppKit 有时会额外公布标准类型，这里模拟来源只声明一种类型的情况。
+            let snapshot = try #require(PasteboardMonitor.readSnapshot(from: board, rawTypes: [type],
+                settings: ClioSettings(), bundleID: nil))
+            #expect(snapshot.representations == [.init(uti: expected, data: bytes)])
+            let disabled = PasteboardMonitor.readSnapshot(from: board, rawTypes: [type],
+                settings: ClioSettings(captureImages: false), bundleID: nil)
+            #expect(disabled?.representations.isEmpty ?? true)
+        }
+        board.clearContents()
+        board.setData(Data([0]), forType: .init("public.image"))
+        board.setString("caption", forType: .string)
+        let caption = try #require(PasteboardMonitor.readSnapshot(from: board, rawTypes: board.types!.map(\.rawValue),
+            settings: ClioSettings(), bundleID: nil))
+        #expect(caption.representations.map(\.uti) == ["public.utf8-plain-text"])
     }
 
     @MainActor
@@ -429,6 +477,10 @@ struct ClipCaptureTests {
         board.clearContents()
         board.setData(Data([1]), forType: .png)
         board.setData(Data([1]), forType: .init("com.compuserve.gif"))
+        try await Task.sleep(for: .milliseconds(600))
+        board.clearContents()
+        board.setData(Data([1]), forType: .init("public.image"))
+        board.setString("data:image/png;base64,AA==", forType: .string)
         try await Task.sleep(for: .milliseconds(600))
         #expect(try db.fetchHistory().isEmpty)
 
