@@ -285,6 +285,10 @@ public enum DeduplicationFingerprint {
 
     public static func normalizeText(_ text: String, ignoreWhitespace: Bool) -> String {
         guard ignoreWhitespace else { return text }
+        // 本机复制的文本通常只有 LF，跳过两次全文替换，仍按同一规则清理首尾空白。
+        guard text.utf8.contains(UInt8(ascii: "\r")) else {
+            return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         let unified = text
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")

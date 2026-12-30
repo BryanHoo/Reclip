@@ -738,7 +738,10 @@ public final class ShelfWindowController: NSObject {
             guard let self, let updated, self.panel.isVisible, self.reloadTask == nil,
                   self.items.indices.contains(index), self.items[index] == original else { return }
             self.items[index] = updated
-            self.collectionView.reloadItems(at: [IndexPath(item: index, section: 0)])
+            // OCR 只改变右键菜单的可用操作，不需要重新解码或绘制图片。
+            guard updated.preview != original.preview,
+                  let card = self.collectionView.item(at: IndexPath(item: index, section: 0)) as? ClipCardViewItem else { return }
+            self.configure(card, at: index)
         }
     }
 
@@ -769,7 +772,8 @@ public final class ShelfWindowController: NSObject {
         let limit = append || reset ? Self.pageSize : max(Self.pageSize, items.count)
         let currentBoards = pinboards
         reloadTask = Task { [weak self, storage] in
-            if debounce && !query.isEmpty {
+            // 一两个字符的短词需要扫描原文，连续输入时合并查询。达到三字符后可直接走全文索引。
+            if debounce, (1...2).contains(query.trimmingCharacters(in: .whitespacesAndNewlines).prefix(3).count) {
                 try? await Task.sleep(for: .milliseconds(100))
             }
             guard !Task.isCancelled else { return }
@@ -817,6 +821,8 @@ public final class ShelfWindowController: NSObject {
                 self.pinboardTabBar.reload(pinboards: boards, selectedPinboardID: board)
             }
             let opening = self.collectionView.isHidden
+            let boardChanged = self.loadedScope.2 != board
+            let shortcutsChanged = self.loadingFromEnd != (backwards && more)
             self.loadedScope = scope
             self.hasMore = more
             self.loadingFromEnd = backwards && more
@@ -844,16 +850,18 @@ public final class ShelfWindowController: NSObject {
                 let previous = self.items
                 self.items = clips
                 self.boardIDsByItemID = memberships
-                if reset || boardsChanged {
+                // 连续输入时，同一看板的一页结果经常只改变少数位置，沿用已有卡片和媒体任务。
+                if opening || boardsChanged || boardChanged || shortcutsChanged || (reset && previous.count != clips.count) {
                     self.collectionView.reloadData()
                 } else {
                     // 卡片回调绑定下标。仅在尾部增删，再刷新原范围中内容有变化的位置。
                     self.resizeList(from: previous.count)
-                    let changed = self.collectionView.indexPathsForVisibleItems().filter {
-                        previous.indices.contains($0.item) && clips.indices.contains($0.item)
-                            && previous[$0.item] != clips[$0.item]
+                    for path in self.collectionView.indexPathsForVisibleItems() {
+                        guard previous.indices.contains(path.item), clips.indices.contains(path.item),
+                              previous[path.item].preview != clips[path.item].preview,
+                              let card = self.collectionView.item(at: path) as? ClipCardViewItem else { continue }
+                        self.configure(card, at: path.item)
                     }
-                    if !changed.isEmpty { self.collectionView.reloadItems(at: changed) }
                 }
             }
             self.emptyLabel.isHidden = !self.items.isEmpty
@@ -1610,19 +1618,7 @@ extension ShelfWindowController: NSCollectionViewDataSource, NSCollectionViewDel
 
         let idx = indexPath.item
         if idx < items.count {
-            let item = items[idx].preview
-            // 只有看板视图使用看板色，历史中的收藏仍显示来源和时间。
-            let itemPinboardColorHex = selectedPinboardID.flatMap { id in
-                pinboards.first { $0.id == id }?.colorHex
-            }
-            cell.configure(
-                with: item,
-                index: idx,
-                storage: storage,
-                boardColorHex: itemPinboardColorHex,
-                showShortcutHint: isCommandHeld && !loadingFromEnd,
-                wrapTextPreviews: wrapTextPreviews
-            )
+            configure(cell, at: idx)
             cell.onDoubleClick = { [weak self] in
                 self?.performCardAction(at: idx, mode: .originalFormat, simulatePaste: true)
             }
@@ -1631,6 +1627,13 @@ extension ShelfWindowController: NSCollectionViewDataSource, NSCollectionViewDel
             }
         }
         return cell
+    }
+
+    private func configure(_ card: ClipCardViewItem, at index: Int) {
+        // 只有看板视图使用看板色，历史中的收藏仍显示来源和时间。
+        let color = selectedPinboardID.flatMap { id in pinboards.first { $0.id == id }?.colorHex }
+        card.configure(with: items[index].preview, index: index, storage: storage, boardColorHex: color,
+                       showShortcutHint: isCommandHeld && !loadingFromEnd, wrapTextPreviews: wrapTextPreviews)
     }
 
     public func collectionView(_ collectionView: NSCollectionView, didSelectItemsAt indexPaths: Set<IndexPath>) {

@@ -99,6 +99,7 @@ public final class LinkMetadataWorker: LinkMetadataServiceProtocol, @unchecked S
 
     static func download(_ url: URL, session: URLSession, maxBytes: Int,
                          allowPrefix: Bool = false) async throws -> (Data, HTTPURLResponse)? {
+        guard maxBytes > 0 else { return nil }
         let (bytes, response) = try await session.bytes(from: url)
         defer { bytes.task.cancel() }
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
@@ -106,10 +107,18 @@ public final class LinkMetadataWorker: LinkMetadataServiceProtocol, @unchecked S
 
         // 响应可能没有长度声明，按实际读取量限流。网页只需前缀，图片需读到结尾确认未超限。
         var data = Data()
+        if http.expectedContentLength > 0 {
+            data.reserveCapacity(min(Int(http.expectedContentLength), maxBytes))
+        }
         for try await byte in bytes {
             guard data.count < maxBytes else { return nil }
             data.append(byte)
-            if allowPrefix && data.count == maxBytes { break }
+            guard allowPrefix else { continue }
+            if data.count == maxBytes { break }
+            // 只在标签结尾检查已收到的最后几个字节，分包不影响识别。没有闭合标签时仍按上限截断。
+            if byte == UInt8(ascii: ">"), String(decoding: data.suffix(7), as: UTF8.self).lowercased() == "</head>" {
+                break
+            }
         }
         return data.isEmpty ? nil : (data, http)
     }

@@ -361,17 +361,10 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
         }
     }
 
-    // 只限制返回给卡片的列，全文检索、筛选、排序和分页仍基于同一份原始记录。
-    private static let shelfColumns = """
-        ci.id, ci.content_hash, ci.content_type, ci.title,
-        substr(ci.plain_text, 1, 2048) AS plain_text, NULL AS ocr_text,
-        coalesce(ci.ocr_text > '', 0) AS has_ocr,
-        CASE WHEN ci.content_type IN ('text', 'code', 'rtf', 'html')
-            AND CASE WHEN json_valid(ci.preview_meta_json)
-                     THEN json_extract(ci.preview_meta_json, '$.charCount') END IS NULL
-            THEN reclip_char_count(ci.plain_text) END AS legacy_count,
-        ci.source_bundle_id, ci.source_app_name, ci.preview_meta_json, ci.thumbnail_path,
-        ci.byte_size, ci.created_at, ci.last_copied_at, ci.duplicate_count
+    // 搜索匹配原记录，展示时只取预览，保留原表 rowid 作为分页排序依据。
+    private static let shelfQuery = """
+        SELECT ci.content_hash, ci.content_type, ci.title, NULL AS ocr_text, s.*
+        FROM clip_items ci JOIN clip_shelf s ON s.id = ci.id
         """
 
     private static func shelfClip(from row: Row) -> ShelfClip {
@@ -386,7 +379,7 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
 
     public func fetchShelfItem(id: String) throws -> ShelfClip? {
         try dbPool.read { db in
-            try Row.fetchOne(db, sql: "SELECT \(Self.shelfColumns) FROM clip_items ci WHERE ci.id = ?", arguments: [id])
+            try Row.fetchOne(db, sql: "\(Self.shelfQuery) WHERE ci.id = ?", arguments: [id])
                 .map(Self.shelfClip(from:))
         }
     }
@@ -413,7 +406,7 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
         offset: Int = 0,
         fromEnd: Bool = false
     ) throws -> [ClipItem] {
-        try searchRows(columns: "ci.*", query: query, contentType: contentType, pinboardID: pinboardID,
+        try searchRows(shelf: false, query: query, contentType: contentType, pinboardID: pinboardID,
                        sourceApp: sourceApp, limit: limit, offset: offset, fromEnd: fromEnd).map(Self.clipItem(from:))
     }
 
@@ -421,17 +414,17 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
         query: String, contentType: ContentType? = nil, pinboardID: String? = nil,
         sourceApp: String? = nil, limit: Int = 100, offset: Int = 0, fromEnd: Bool = false
     ) throws -> [ShelfClip] {
-        try searchRows(columns: Self.shelfColumns, query: query, contentType: contentType, pinboardID: pinboardID,
+        try searchRows(shelf: true, query: query, contentType: contentType, pinboardID: pinboardID,
                        sourceApp: sourceApp, limit: limit, offset: offset, fromEnd: fromEnd).map(Self.shelfClip(from:))
     }
 
     private func searchRows(
-        columns: String, query: String, contentType: ContentType?, pinboardID: String?,
+        shelf: Bool, query: String, contentType: ContentType?, pinboardID: String?,
         sourceApp: String?, limit: Int, offset: Int, fromEnd: Bool
     ) throws -> [Row] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return try dbPool.read { db in
-            var sql = "SELECT \(columns) FROM clip_items ci"
+            var sql = shelf ? Self.shelfQuery : "SELECT ci.* FROM clip_items ci"
             var filters: [String] = []
             var arguments: [DatabaseValueConvertible] = []
             if let pinboardID {
@@ -447,32 +440,41 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
                 filters.append("ci.source_app_name = ?")
                 arguments.append(sourceApp)
             }
-            var matches: [String] = []
-            if trimmed.count >= 3 {
-                // MATCH 独立查询，拼音与原文取并集后再应用筛选、排序和分页。
-                matches.append("ci.rowid IN (SELECT rowid FROM clip_items_fts WHERE clip_items_fts MATCH ?)")
+            let usesFTS = trimmed.count >= 3
+            if usesFTS {
+                // 先合并为一组整数行号，避免对两套索引分别扫描和排序。
+                // IN 保证原文与拼音同时命中的记录也只参与一次分页。
+                var rowIDs = "SELECT rowid FROM clip_items_fts WHERE clip_items_fts MATCH ?"
                 arguments.append("\"" + trimmed.replacingOccurrences(of: "\"", with: "\"\"") + "\"")
+                if let key = PinyinSearch.query(trimmed) {
+                    rowIDs += " UNION ALL SELECT c.rowid FROM clip_pinyin p JOIN clip_items c ON c.id = p.item_id WHERE instr(p.keys, ?)"
+                    arguments.append(key)
+                }
+                filters.append("ci.rowid IN (\(rowIDs))")
             } else if !trimmed.isEmpty {
                 // trigram 不索引短词；LIKE 的通配符也必须按用户输入的字面值匹配。
                 let escaped = trimmed.replacingOccurrences(of: "!", with: "!!")
                     .replacingOccurrences(of: "%", with: "!%").replacingOccurrences(of: "_", with: "!_")
                 let fields = ["title", "plain_text", "ocr_text", "source_app_name"]
-                matches = fields.map { "ci.\($0) LIKE ? ESCAPE '!'" }
+                var matches = fields.map { "ci.\($0) LIKE ? ESCAPE '!'" }
                 for _ in fields { arguments.append("%\(escaped)%") }
+                if let key = PinyinSearch.query(trimmed) {
+                    matches.append("ci.id IN (SELECT item_id FROM clip_pinyin WHERE instr(keys, ?))")
+                    arguments.append(key)
+                }
+                filters.append("(" + matches.joined(separator: " OR ") + ")")
             }
-            if let key = PinyinSearch.query(trimmed) {
-                matches.append("ci.id IN (SELECT item_id FROM clip_pinyin WHERE instr(keys, ?))")
-                arguments.append(key)
-            }
-            if !matches.isEmpty { filters.append("(" + matches.joined(separator: " OR ") + ")") }
             if !filters.isEmpty { sql += " WHERE " + filters.joined(separator: " AND ") }
             // 看板按归档顺序浏览，搜索按复制时间排序。同一时间的条目也要有稳定的分页边界。
             if pinboardID != nil && trimmed.isEmpty {
                 sql += fromEnd ? " ORDER BY pi.sort_order DESC, pi.pinned_at, pi.item_id DESC"
                                : " ORDER BY pi.sort_order, pi.pinned_at DESC, pi.item_id"
             } else {
-                sql += fromEnd ? " ORDER BY ci.last_copied_at, ci.rowid DESC"
-                               : " ORDER BY ci.last_copied_at DESC, ci.rowid"
+                // 全文索引先返回命中行，从预览取时间可避免为排序读取大段正文。
+                // 普通浏览和短词查询仍沿用原表时间索引，找到一页即可停止。
+                let time = shelf && usesFTS ? "s.last_copied_at" : "ci.last_copied_at"
+                sql += fromEnd ? " ORDER BY \(time), ci.rowid DESC"
+                               : " ORDER BY \(time) DESC, ci.rowid"
             }
             sql += " LIMIT ? OFFSET ?"
             arguments.append(contentsOf: [limit, offset])

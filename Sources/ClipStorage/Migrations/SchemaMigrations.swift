@@ -207,6 +207,62 @@ enum SchemaMigrations {
                 """)
         }
 
+        migrator.registerMigration("v7_shelf_previews") { db in
+            // SQLite 读取大段正文之后的列也可能遍历溢出页。单独保存卡片需要的短文本和后续字段，
+            // 与原记录在同一事务内更新。备份恢复只导入原记录，由触发器生成本机预览。
+            let textPreview = """
+                substr(plain_text, 1, 2048),
+                CASE WHEN content_type IN ('text', 'code', 'rtf', 'html')
+                    AND CASE WHEN json_valid(preview_meta_json)
+                             THEN json_extract(preview_meta_json, '$.charCount') END IS NULL
+                    THEN reclip_char_count(plain_text) END
+                """
+            let insertPreview = """
+                INSERT INTO clip_shelf
+                    SELECT id, \(textPreview), coalesce(ocr_text > '', 0),
+                           source_bundle_id, source_app_name, preview_meta_json, thumbnail_path,
+                           byte_size, created_at, last_copied_at, duplicate_count FROM clip_items
+                """
+            try db.execute(sql: """
+                CREATE TABLE clip_shelf (
+                    id TEXT PRIMARY KEY NOT NULL REFERENCES clip_items(id) ON DELETE CASCADE,
+                    plain_text TEXT, legacy_count INTEGER, has_ocr INTEGER NOT NULL,
+                    source_bundle_id TEXT, source_app_name TEXT, preview_meta_json TEXT,
+                    thumbnail_path TEXT, byte_size INTEGER, created_at REAL,
+                    last_copied_at REAL, duplicate_count INTEGER
+                );
+                \(insertPreview);
+
+                CREATE TRIGGER clip_shelf_ai AFTER INSERT ON clip_items BEGIN
+                    \(insertPreview) WHERE rowid = new.rowid;
+                END;
+
+                CREATE TRIGGER clip_shelf_text AFTER UPDATE OF plain_text ON clip_items BEGIN
+                    UPDATE clip_shelf SET (plain_text, legacy_count) =
+                        (SELECT \(textPreview) FROM clip_items WHERE rowid = new.rowid)
+                    WHERE id = new.id;
+                END;
+
+                CREATE TRIGGER clip_shelf_ocr AFTER UPDATE OF ocr_text ON clip_items BEGIN
+                    UPDATE clip_shelf SET has_ocr = coalesce(new.ocr_text > '', 0) WHERE id = new.id;
+                END;
+
+                CREATE TRIGGER clip_shelf_meta AFTER UPDATE OF source_bundle_id, source_app_name,
+                    preview_meta_json, thumbnail_path, byte_size, created_at, last_copied_at, duplicate_count
+                ON clip_items BEGIN
+                    UPDATE clip_shelf SET source_bundle_id = new.source_bundle_id, source_app_name = new.source_app_name,
+                        preview_meta_json = new.preview_meta_json, thumbnail_path = new.thumbnail_path,
+                        byte_size = new.byte_size, created_at = new.created_at,
+                        last_copied_at = new.last_copied_at, duplicate_count = new.duplicate_count
+                    WHERE id = new.id;
+                END;
+
+                DROP INDEX idx_clip_items_content_type;
+                CREATE INDEX idx_clip_items_type_time ON clip_items(content_type, last_copied_at DESC);
+                CREATE INDEX idx_pinboard_items_order ON pinboard_items(pinboard_id, sort_order, pinned_at DESC, item_id);
+                """)
+        }
+
         return migrator
     }
 }

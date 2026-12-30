@@ -173,10 +173,19 @@ struct ClipStorageTests {
         #expect(refreshed.preview.ocrText == nil)
         #expect(refreshed.preview.plainText == card.preview.plainText)
         #expect(try db.searchShelfClips(query: "识别末尾").map(\.id) == [item.id])
+        #expect(try db.searchShelfClips(query: "末尾").map(\.id) == [item.id])
         let full = try #require(try db.searchClips(query: "识别末尾").first)
         #expect(full.plainText == text)
         #expect(full.ocrText == ocr)
         #expect(full.previewMeta.charCount == nil)
+        try db.updatePlainText(itemID: item.id, newText: "edited")
+        try db.updateCustomTitle(itemID: item.id, customTitle: "New title")
+        try db.touchItem(id: item.id, at: 999)
+        var edited = try #require(try db.fetchItem(id: item.id))
+        edited.ocrText = nil
+        #expect(try db.fetchShelfItem(id: item.id) == ShelfClip(preview: edited, hasOCR: true))
+        try db.deleteItem(id: item.id)
+        #expect(try db.fetchShelfItem(id: item.id) == nil)
     }
 
     @Test("Plain edits replace stale paste formats and preserve unmodified rich text")
@@ -483,6 +492,9 @@ struct ClipStorageTests {
         #expect(history.count == 2)
         #expect(history[0].id == r1.item.id)
         #expect(history[0].lastCopiedAt == 3000)
+        let card = try #require(try db.searchShelfClips(query: "", contentType: .text, limit: 1).first)
+        #expect(card.preview.lastCopiedAt == 3000)
+        #expect(card.preview.duplicateCount == r1Again.item.duplicateCount)
     }
 
     @Test("Large payload (>64KB) uses BlobStore and generates 480px thumbnail")
@@ -542,17 +554,19 @@ struct ClipStorageTests {
         try SchemaMigrations.makeMigrator().migrate(queue, upTo: "v5_consistent_fallback_keys")
         try queue.write { db in
             try db.execute(sql: """
-                INSERT INTO clip_items(id, content_hash, content_type, title, created_at, last_copied_at)
-                VALUES ('old', 'old', 'text', '剪贴板', 1, 1)
+                INSERT INTO clip_items(id, content_hash, content_type, title, plain_text, created_at, last_copied_at)
+                VALUES ('old', 'old', 'text', '剪贴板', '历史正文', 1, 1)
                 """)
         }
         try queue.close()
         let storage = try DatabaseManager(baseDirectory: dir)
         #expect(try storage.searchClips(query: "jtb").map(\.id) == ["old"])
+        #expect(try storage.searchShelfClips(query: "jtb").first?.preview.plainText == "历史正文")
         try storage.updateCustomTitle(itemID: "old", customTitle: "发票")
         let reopened = try DatabaseManager(baseDirectory: dir)
         #expect(try reopened.searchClips(query: "jtb").isEmpty)
         #expect(try reopened.searchClips(query: "fapiao").map(\.id) == ["old"])
+        #expect(try reopened.fetchShelfItem(id: "old")?.preview.previewMeta.customTitle == "发票")
     }
 
     @Test("FTS5 trigram search and short-query fallback including OCR text")
@@ -603,6 +617,7 @@ struct ClipStorageTests {
         #expect(shortHits[0].id == r2.item.id)
         try db.updateOCRText(itemID: r2.item.id, ocrText: "剪贴板 jtb")
         #expect(try db.searchClips(query: "bxpz").isEmpty)
+        #expect(try db.searchShelfClips(query: "jtb").map(\.id) == [r2.item.id, r1.item.id])
         #expect(try db.searchClips(query: "jtb", limit: 1, offset: 1).map(\.id) == [r1.item.id])
         #expect(try db.searchClips(query: "jtb", limit: 1, fromEnd: true).map(\.id) == [r1.item.id])
     }

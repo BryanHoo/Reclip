@@ -7,23 +7,9 @@ import ImageIO
 private final class CardRootView: NSView {
     var onContextMenu: ((NSEvent) -> NSMenu?)?
     var onHoverChanged: ((Bool) -> Void)?
-    private var trackingArea: NSTrackingArea?
 
     override func menu(for event: NSEvent) -> NSMenu? {
         onContextMenu?(event)
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let trackingArea { removeTrackingArea(trackingArea) }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        trackingArea = area
     }
 
     override func mouseEntered(with event: NSEvent) {
@@ -163,15 +149,28 @@ public final class ClipCardViewItem: NSCollectionViewItem {
     public override func loadView() {
         let root = CardRootView(frame: NSRect(x: 0, y: 0, width: 232, height: 230))
         root.wantsLayer = true
+        // inVisibleRect 会跟随滚动和裁剪自动更新，复用卡片时也只需注册一次。
+        root.addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                            owner: root, userInfo: nil))
         root.onContextMenu = { [weak self] event in
             self?.onContextMenu?(event)
         }
         root.onHoverChanged = { [weak self] hovered in
-            self?.isHovered = hovered
-            self?.updateSelectionAppearance(animated: true)
+            guard let self, self.isHovered != hovered else { return }
+            self.isHovered = hovered
+            if !self.isSelected { self.updateSelectionAppearance(animated: true) }
         }
         self.view = root
         setupHierarchy()
+    }
+
+    public override func viewDidLayout() {
+        super.viewDidLayout()
+        // 阴影只取决于卡片轮廓，滚动和选中动画无需逐帧合成整张卡片的透明度。
+        guard let layer = shadowWrapper.layer, !layer.bounds.isEmpty,
+              layer.shadowPath?.boundingBoxOfPath != layer.bounds else { return }
+        let radius = selectionRingView.layer?.cornerRadius ?? layer.cornerRadius
+        layer.shadowPath = CGPath(roundedRect: layer.bounds, cornerWidth: radius, cornerHeight: radius, transform: nil)
     }
 
     private func setupHierarchy() {
@@ -551,6 +550,7 @@ public final class ClipCardViewItem: NSCollectionViewItem {
     public override func prepareForReuse() {
         super.prepareForReuse()
         cancelMedia()
+        isHovered = false
         imagePreviewView.image = nil
         fileImagePreviewView.image = nil
         linkThumbView.image = nil
@@ -633,16 +633,17 @@ public final class ClipCardViewItem: NSCollectionViewItem {
 
     public override var isSelected: Bool {
         didSet {
+            guard oldValue != isSelected else { return }
             updateSelectionAppearance(animated: true)
         }
     }
 
     public func setShortcutHintVisible(_ visible: Bool) {
+        guard currentIndex < 9, showsShortcutHint != visible else { return }
         showsShortcutHint = visible
-        let targetAlpha: CGFloat = (visible && currentIndex < 9) ? 1.0 : 0.0
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.12
-            shortcutPillView.animator().alphaValue = targetAlpha
+            shortcutPillView.animator().alphaValue = visible ? 1 : 0
         }
     }
 
@@ -796,27 +797,27 @@ public final class ClipCardViewItem: NSCollectionViewItem {
             configureSource(bundleID: item.sourceBundleID, accent: meta.sourceAccentHex, type: item.contentType)
         }
 
-        // Reset body visibility
-        textPreviewLabel.isHidden = true
-        bottomMetaLabel.isHidden = true
-        imageCheckerboard.isHidden = true
-        imagePreviewView.isHidden = true
+        // 同类型卡片原位更新时保持可见，避免先隐藏再显示导致重复布局。
+        let type = item.contentType
+        let showsText = [.text, .rtf, .html, .code].contains(type)
+        textPreviewLabel.isHidden = !showsText
+        bottomMetaLabel.isHidden = !showsText
+        imageCheckerboard.isHidden = type != .image
+        imagePreviewView.isHidden = type != .image
         imagePreviewView.image = nil
-        imageSizeLabel.isHidden = true
-        colorSwatchView.isHidden = true
-        fileIconView.isHidden = true
+        imageSizeLabel.isHidden = type != .image
+        colorSwatchView.isHidden = type != .color
+        fileIconView.isHidden = type != .file
         fileImagePreviewView.isHidden = true
         fileImagePreviewView.image = nil
-        fileNameLabel.isHidden = true
-        linkOGContainer.isHidden = true
+        fileNameLabel.isHidden = type != .file
+        linkOGContainer.isHidden = type != .link || meta.linkThumbnailPath == nil
         linkThumbView.image = nil
-        linkFallbackContainer.isHidden = true
+        linkFallbackContainer.isHidden = type != .link || meta.linkThumbnailPath != nil
 
-        switch item.contentType {
+        switch type {
         case .text, .rtf, .html, .code:
-            textPreviewLabel.isHidden = false
             textPreviewLabel.maximumNumberOfLines = wrapTextPreviews ? 0 : 1
-            bottomMetaLabel.isHidden = false
             let rawText = item.plainText ?? item.title
             let font: NSFont = item.contentType == .code
                 ? .monospacedSystemFont(ofSize: 11.5, weight: .regular)
@@ -827,9 +828,6 @@ public final class ClipCardViewItem: NSCollectionViewItem {
             bottomMetaLabel.stringValue = "\(count) 个字符"
 
         case .image:
-            imageCheckerboard.isHidden = false
-            imagePreviewView.isHidden = false
-            imageSizeLabel.isHidden = false
             var details: [String] = []
             if let width = meta.imageWidth, let height = meta.imageHeight, width > 0, height > 0 {
                 details.append("\(width) × \(height)")
@@ -844,7 +842,6 @@ public final class ClipCardViewItem: NSCollectionViewItem {
                 self?.imagePreviewView.image = image
             }
         case .color:
-            colorSwatchView.isHidden = false
             let swatchColor = Self.color(fromHex: meta.colorHex) ?? .systemBlue
             colorSwatchView.layer?.backgroundColor = swatchColor.cgColor
             let textColor = Self.contrastingTextColor(for: swatchColor)
@@ -856,11 +853,9 @@ public final class ClipCardViewItem: NSCollectionViewItem {
         case .file:
             let paths = meta.filePaths ?? []
             let fileName = paths.first.map { ($0 as NSString).lastPathComponent } ?? item.title
-            fileNameLabel.isHidden = false
             fileNameLabel.stringValue = fileName
 
             // 文件图标也可能包含原图。仅记录引用时使用通用图标，避免访问文件。
-            fileIconView.isHidden = false
             fileIconView.image = NSImage(systemSymbolName: "doc", accessibilityDescription: nil)
             if let path = paths.first, meta.fileReferenceOnly != true {
                 loadFile(path: path, name: fileName, previewImage: paths.count == 1 && ClipboardImage.isImageFile(path))
@@ -869,14 +864,12 @@ public final class ClipCardViewItem: NSCollectionViewItem {
         case .link:
             let displayURL = Self.cleanDisplayURL(meta.linkURL ?? item.plainText ?? "")
             if let thumbPath = meta.linkThumbnailPath {
-                linkOGContainer.isHidden = false
                 linkTitleLabel.stringValue = meta.linkTitle ?? meta.linkDomain ?? item.title
                 linkURLLabel.stringValue = displayURL
                 loadThumbnail(url: storage.thumbnailURL(for: thumbPath), storage: storage) { [weak self] image in
                     self?.linkThumbView.image = image
                 }
             } else {
-                linkFallbackContainer.isHidden = false
                 linkFallbackURLLabel.stringValue = displayURL
             }
         }

@@ -63,7 +63,13 @@ public enum ContentClassifier {
         // 3. Text-based classifications
         if let text = plainText, !trimmed.isEmpty {
             meta.charCount = text.count
-            meta.lineCount = text.components(separatedBy: .newlines).count
+            // 沿用 CharacterSet.newlines 的标量口径（CRLF 算两个分隔符），无需构造所有行。
+            meta.lineCount = text.unicodeScalars.reduce(1) { count, scalar in
+                switch scalar.value {
+                case 10...13, 0x85, 0x2028, 0x2029: count + 1
+                default: count
+                }
+            }
 
             // 3a. Color value
             if let parsedColor = parseColor(trimmed) {
@@ -78,8 +84,7 @@ public enum ContentClassifier {
             }
 
             // 3b. Single URL link
-            if !trimmed.contains(where: \.isNewline),
-               let url = parseWebURL(trimmed) {
+            if let url = parseWebURL(trimmed) {
                 meta.linkURL = url.absoluteString
                 meta.linkDomain = url.host
                 return ClassificationResult(
@@ -161,8 +166,9 @@ public enum ContentClassifier {
         }
 
         // rgb(r, g, b) or rgba(r, g, b, a)
+        guard s.hasSuffix(")") else { return nil }
         let lower = s.lowercased()
-        if lower.hasPrefix("rgb(") || lower.hasPrefix("rgba("), lower.hasSuffix(")") {
+        if lower.hasPrefix("rgb(") || lower.hasPrefix("rgba(") {
             let inside = lower
                 .replacingOccurrences(of: "rgba(", with: "")
                 .replacingOccurrences(of: "rgb(", with: "")
@@ -178,7 +184,7 @@ public enum ContentClassifier {
         }
 
         // hsl(h, s%, l%)
-        if lower.hasPrefix("hsl(") || lower.hasPrefix("hsla("), lower.hasSuffix(")") {
+        if lower.hasPrefix("hsl(") || lower.hasPrefix("hsla(") {
             let inside = lower
                 .replacingOccurrences(of: "hsla(", with: "")
                 .replacingOccurrences(of: "hsl(", with: "")
@@ -232,7 +238,8 @@ public enum ContentClassifier {
     }
 
     private static func parseWebURL(_ text: String) -> URL? {
-        guard text.count <= 2048,
+        guard text.prefix(4).lowercased() == "http", text.count <= 2048,
+              !text.contains(where: \.isNewline),
               !text.contains(" "),
               let url = URL(string: text),
               let scheme = url.scheme?.lowercased(),
@@ -244,46 +251,50 @@ public enum ContentClassifier {
         return url
     }
 
+    private static let codeKeywords = [
+        "func ", "import ", "struct ", "class ", "enum ", "protocol ",
+        "const ", "let ", "var ", "function ", "export ", "async ",
+        "def ", "return ", "public ", "private ", "SELECT ", "INSERT INTO ",
+        "CREATE TABLE ", "package ", "#include "
+    ].map { Data($0.utf8) }
+    private static let codeTokens = ["=>", "->", "&&", "||", "!=", "===", "();", "{}", "[]", "://"]
+        .map { Data($0.utf8) }
+
+    // 标记均为 ASCII，按 UTF-8 字节匹配即可。每种标记只计分一次，达到阈值后立即结束。
+    private static func codeScore(_ bytes: Data) -> Int {
+        var score = 0
+        for kw in codeKeywords where bytes.range(of: kw) != nil {
+            score += 2
+            if score >= 3 { return score }
+        }
+        for tok in codeTokens where bytes.range(of: tok) != nil {
+            score += 1
+            if score >= 3 { return score }
+        }
+        return score
+    }
+
     public static func looksLikeCode(_ text: String) -> Bool {
         if text.hasPrefix("#!/") { return true }
-
-        let codeKeywords = [
-            "func ", "import ", "struct ", "class ", "enum ", "protocol ",
-            "const ", "let ", "var ", "function ", "export ", "async ",
-            "def ", "return ", "public ", "private ", "SELECT ", "INSERT INTO ",
-            "CREATE TABLE ", "package ", "#include "
-        ]
-        var score = 0
-        for kw in codeKeywords where text.contains(kw) {
-            score += 2
-        }
-
-        let codeTokens = ["=>", "->", "&&", "||", "!=", "===", "();", "{}", "[]", "://"]
-        for tok in codeTokens where text.contains(tok) {
-            score += 1
-        }
-
-        let lines = text.components(separatedBy: .newlines)
-        if lines.count >= 2 {
-            let indentedLines = lines.filter { $0.hasPrefix("    ") || $0.hasPrefix("\t") || $0.hasPrefix("  ") }
-            if indentedLines.count >= 1 && (text.contains("{") || text.contains(":") || text.contains(";")) {
-                score += 2
-            }
-        }
-
-        // JSON object/array check
+        // 大段源码通常在开头就能确定类型。只有命中时才能提前返回，否则仍对全文独立计分。
+        if text.utf8.count > 4096, codeScore(Data(text.utf8.prefix(4096))) >= 3 { return true }
+        let bytes = Data(text.utf8)
         if (text.hasPrefix("{") && text.hasSuffix("}")) || (text.hasPrefix("[") && text.hasSuffix("]")) {
-            if text.contains("\":") {
-                score += 3
-            }
+            if bytes.range(of: Data("\":".utf8)) != nil { return true }
         }
+        let score = codeScore(bytes)
+        if score >= 3 { return true }
 
-        return score >= 3
+        // 缩进只值两分，没有命中其他标记时不需要检查整个文档。
+        guard score > 0, text.rangeOfCharacter(from: .newlines) != nil,
+              text.rangeOfCharacter(from: CharacterSet(charactersIn: "{:;")) != nil else { return false }
+        return text.range(of: #"(?m)^(?:\t|  )"#, options: .regularExpression) != nil
     }
 
     private static func makeTitle(from text: String) -> String {
-        let firstLine = text.components(separatedBy: .newlines)
-            .first(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) ?? text
+        // 调用方已去掉首尾空白，第一行就是标题。
+        let end = text.rangeOfCharacter(from: .newlines)?.lowerBound ?? text.endIndex
+        let firstLine = text[..<end]
         let cleaned = firstLine.trimmingCharacters(in: .whitespacesAndNewlines)
         if cleaned.count <= 80 {
             return cleaned

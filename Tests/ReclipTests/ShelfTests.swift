@@ -568,9 +568,11 @@ func shelfReopen() async throws {
     defer { try? FileManager.default.removeItem(at: dir) }
     let db = try DatabaseManager(baseDirectory: dir)
     let board = try db.createPinboard(name: "Test", colorHex: "#336699")
-    for text in ["First", "Second"] {
-        let item = try db.upsertClip(NewClipPayload(contentHash: text, contentType: .text,
-            title: text, plainText: text, sourceAppName: "TestApp", representations: [],
+    let samples = ["First", "#00AAFF"]
+    for text in samples {
+        let classification = ContentClassifier.classify(plainText: text)
+        let item = try db.upsertClip(NewClipPayload(contentHash: text, contentType: classification.contentType,
+            title: text, plainText: text, sourceAppName: "TestApp", previewMeta: classification.previewMeta, representations: [],
             timestamp: Date().timeIntervalSince1970 - 125)).item
         if text == "First" { try db.addItem(item.id, toPinboard: board.id) }
     }
@@ -590,6 +592,21 @@ func shelfReopen() async throws {
         let card = shelf.collectionView(list, itemForRepresentedObjectAt: IndexPath(item: index, section: 0))
         let fields = descendants(NSTextField.self, in: card.view)
         #expect(fields.contains { !$0.isHidden && $0.stringValue.contains("TestApp") && $0.stringValue.contains("分钟前") })
+    }
+    // 结果数不变时也要在文本与色卡之间正确切换，不得叠加上一次搜索的内容。
+    for query in samples + ["First"] {
+        field.stringValue = query
+        shelf.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
+        let first = IndexPath(item: 0, section: 0)
+        func showsResult() -> Bool {
+            root.layoutSubtreeIfNeeded()
+            guard list.numberOfItems(inSection: 0) == 1, let card = list.item(at: first) else { return false }
+            let labels = descendants(NSTextField.self, in: card.view).filter { !$0.isHiddenOrHasHiddenAncestor }
+            return labels.map(\.stringValue).filter(samples.contains) == [query]
+        }
+        for _ in 0..<100 where !showsResult() { try await Task.sleep(for: .milliseconds(20)) }
+        try #require(showsResult())
+        #expect(list.selectionIndexPaths == [first])
     }
     shelf.switchPinboard(delta: 1)
     shelf.setContentTypeFilter(.image)

@@ -12,6 +12,12 @@ private final class PreviewProtocol: URLProtocol, @unchecked Sendable {
         let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
                                        headerFields: ["Content-Type": "application/octet-stream"])!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        if url.path == "/page" {
+            client?.urlProtocol(self, didLoad: Data("<head><title>示例</title></He".utf8))
+            client?.urlProtocol(self, didLoad: Data("Ad><body>content</body>".utf8))
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
         client?.urlProtocol(self, didLoad: Data("abcd".utf8))
         if url.path == "/stream" {
             client?.urlProtocol(self, didLoad: Data(repeating: 65, count: 64 * 1024))
@@ -44,4 +50,11 @@ func boundedLinkDownloads() async throws {
     #expect(html?.0 == Data("abc".utf8))
     let image = try await LinkMetadataWorker.download(stream, session: session, maxBytes: 3)
     #expect(image == nil)
+
+    let page = url.appendingPathComponent("page")
+    let head = try await LinkMetadataWorker.download(page, session: session, maxBytes: 4096, allowPrefix: true)
+    #expect(head?.0 == Data("<head><title>示例</title></HeAd>".utf8))
+    // 二进制资源即使包含相同字节，也必须读到结尾以判断大小及完整性。
+    let binary = try await LinkMetadataWorker.download(page, session: session, maxBytes: 4096)
+    #expect(binary?.0 == Data("<head><title>示例</title></HeAd><body>content</body>".utf8))
 }

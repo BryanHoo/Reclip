@@ -549,6 +549,24 @@ struct ClipCaptureTests {
         #expect(ContentClassifier.classify(plainText: nil, hasImage: true, fileURLs: [file]).contentType == .file)
     }
 
+    @Test("Large clips keep full-text classification, Unicode counts and first-line titles")
+    func longTextClassification() {
+        let first = String(repeating: "👩‍💻e\u{301}", count: 41)
+        let text = " \r\n" + first + "\r\n" + String(repeating: "日志\n", count: 4096)
+            + "\u{85}\u{2028}\u{2029}\u{B}\u{C}func example() -> Int"
+        let result = ContentClassifier.classify(plainText: text)
+        #expect(result.contentType == .code)
+        #expect(result.title == String(first.prefix(80)) + "…")
+        #expect(result.plainText == text)
+        #expect(result.previewMeta.charCount == text.count)
+        #expect(result.previewMeta.lineCount == text.components(separatedBy: .newlines).count)
+        #expect(ContentClassifier.looksLikeCode("let let let ") == false)
+        #expect(ContentClassifier.looksLikeCode("A:\u{2028}  B -> C"))
+        #expect(ContentClassifier.looksLikeCode("A:  B -> C") == false)
+        #expect(ContentClassifier.looksLikeCode(#"{"key":true}"#))
+        #expect(ContentClassifier.classify(plainText: "a  \r\nb\n").previewMeta.lineCount == 4)
+    }
+
     @Test("ContentClassifier recognizes color, link, code, file, image, and plain text")
     func contentClassification() {
         let hexColor = ContentClassifier.classify(plainText: "#FF5733")

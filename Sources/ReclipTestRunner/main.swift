@@ -514,6 +514,7 @@ let tests: [(name: String, body: () throws -> Void)] = [
         try assertEqual(restoredBoards.count, 1)
         let restoredItems = try db2.fetchItems(inPinboard: restoredBoards[0].id, contentType: nil, limit: 10, offset: 0)
         try assertEqual(restoredItems.count, 1)
+        try assertEqual(try db2.fetchShelfItem(id: item.id)?.preview.plainText, item.plainText)
         let restoredReps = try db2.fetchRepresentations(forItemID: restoredItems[0].id)
         try assertEqual(try db2.loadRepresentationData(restoredReps[0]), bigBlob)
         let restoredStats = try db2.storageStats()
