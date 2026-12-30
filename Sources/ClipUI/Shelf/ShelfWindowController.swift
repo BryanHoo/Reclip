@@ -1482,7 +1482,7 @@ public final class ShelfWindowController: NSObject {
         alert.accessoryView = scroll
         alert.window.initialFirstResponder = textView
 
-        if alert.runModal() == .alertFirstButtonReturn, textView.string != originalText {
+        if alert.runModal() == .alertFirstButtonReturn, !textView.string.utf8.elementsEqual(originalText.utf8) {
             changeHistory { [text = textView.string] storage in
                 try storage.updatePlainText(itemID: item.id, newText: text)
                 return "已更新文本内容"

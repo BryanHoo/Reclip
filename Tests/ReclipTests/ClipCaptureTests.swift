@@ -32,17 +32,21 @@ struct ClipCaptureTests {
     func embeddedImages() throws {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
-        for embedded in [true, false] {
+        for mask in 0..<4 {
+            let htmlImage = mask & 1 != 0
+            let rtfImage = mask & 2 != 0
             board.clearContents()
             board.setString("正文", forType: .string)
-            board.setString(embedded ? "<img src='data:image/png;base64,AA=='>" : "<b>正文</b>", forType: .html)
-            board.setString(embedded ? #"{\rtf1 {\pict 00}}"# : #"{\rtf1 hello}"#, forType: .rtf)
+            board.setString(htmlImage ? "<IMG src='data:image/png;base64,AA=='>" : "<b>正文</b>", forType: .html)
+            board.setString(rtfImage ? #"{\rtf1 {\pict 00}}"# : #"{\rtf1 hello}"#, forType: .rtf)
             var snapshot = try #require(PasteboardMonitor.readSnapshot(from: board, rawTypes: board.types!.map(\.rawValue),
                 settings: ClioSettings(captureImages: false), bundleID: nil))
             let omitted = PasteboardMonitor.stripEmbeddedImages(&snapshot.representations, fallback: &snapshot.fallback,
                 hasImageType: false)
-            #expect(omitted == embedded)
-            #expect(snapshot.representations.count == (embedded ? 1 : 3))
+            #expect(omitted == (htmlImage || rtfImage))
+            let kept = snapshot.representations.map(\.uti)
+            #expect(kept.contains("public.html") == !htmlImage)
+            #expect(kept.contains("public.rtf") == !rtfImage)
             #expect(snapshot.representations.first?.data == Data("正文".utf8))
         }
     }
@@ -100,14 +104,18 @@ struct ClipCaptureTests {
         let tiff = try #require(bitmap.tiffRepresentation)
         for (type, bytes, expected) in [("public.image", png, "public.png"),
                                         ("Apple PNG pasteboard type", png, "public.png"),
+                                        ("public.image", tiff, "public.tiff"),
+                                        ("NSTIFFPboardType", tiff, "public.tiff"),
                                         ("NeXT TIFF v4.0 pasteboard type", tiff, "public.tiff")] {
             board.clearContents()
             try #require(board.setData(bytes, forType: .init(type)))
-            // AppKit 有时会额外公布标准类型，这里模拟来源只声明一种类型的情况。
-            let snapshot = try #require(PasteboardMonitor.readSnapshot(from: board, rawTypes: [type],
+            // AppKit 会把 NSTIFFPboardType 改写成标准名称。只有仍可读取原名称时才模拟单独声明旧名。
+            let declared = try #require(board.types?.map(\.rawValue))
+            let types = declared.contains(type) ? [type] : declared
+            let snapshot = try #require(PasteboardMonitor.readSnapshot(from: board, rawTypes: types,
                 settings: ClioSettings(), bundleID: nil))
-            #expect(snapshot.representations == [.init(uti: expected, data: bytes)])
-            let disabled = PasteboardMonitor.readSnapshot(from: board, rawTypes: [type],
+            #expect(snapshot.representations == [.init(uti: expected, data: bytes)], "来源格式 \(type)")
+            let disabled = PasteboardMonitor.readSnapshot(from: board, rawTypes: types,
                 settings: ClioSettings(captureImages: false), bundleID: nil)
             #expect(disabled?.representations.isEmpty ?? true)
         }
@@ -172,15 +180,16 @@ struct ClipCaptureTests {
     }
 
     @MainActor
-    @Test("WeChat message images paste as pixels even when the temporary PNG is gone")
-    func weChatImage() throws {
+    @Test("WeChat message images paste as pixels even when the temporary file is gone",
+          arguments: ["png", "JPEG", "tif", "webp"])
+    func weChatImage(ext: String) throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
         let db = try DatabaseManager(baseDirectory: dir)
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
         let source = "com.tencent.xinWeChat"
-        let url = dir.appendingPathComponent("expired.png")
+        let url = dir.appendingPathComponent("expired.\(ext)")
         let gif = try #require(Data(base64Encoded: "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="))
         let tiff = try #require(NSImage(data: gif)?.tiffRepresentation)
         let input = NSPasteboardItem()
@@ -221,8 +230,8 @@ struct ClipCaptureTests {
 
     @MainActor
     @Test("Terminal image paste supplies a readable local file instead of a source link",
-          arguments: ["com.mitchellh.ghostty", "com.apple.Terminal", "com.googlecode.iterm2"])
-    func terminalImagePaste(target: String) throws {
+          arguments: ["com.mitchellh.ghostty", "com.apple.Terminal", "com.googlecode.iterm2"], [true, false])
+    func terminalImagePaste(target: String, screenshot: Bool) throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
         let db = try DatabaseManager(baseDirectory: dir)
@@ -231,7 +240,6 @@ struct ClipCaptureTests {
         let gif = try #require(Data(base64Encoded: "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="))
         let image = try #require(NSBitmapImageRep(data: gif))
         let png = try #require(image.representation(using: .png, properties: [:]))
-        let screenshot = target == "com.mitchellh.ghostty"
         let originalImage = screenshot ? try #require(image.tiffRepresentation) : png
         let type: NSPasteboard.PasteboardType = screenshot ? .tiff : .png
         var reps = [ClipRepresentationInput(uti: type.rawValue, data: originalImage)]
@@ -304,64 +312,76 @@ struct ClipCaptureTests {
         board.clearContents()
         board.setString("selected", forType: .string)
         let written = board.changeCount
-        let unchanged = PasteExecutor.delayedPaste(on: board, writtenCount: written, targetPID: 1, frontPID: 1) { true }
-        #expect(unchanged == .pasted)
-        let mismatches: [(pid_t?, pid_t?)] = [(1, 2), (1, nil), (nil, 1), (nil, nil)]
-        for (target, front) in mismatches {
-            let skipped = PasteExecutor.delayedPaste(on: board, writtenCount: written, targetPID: target, frontPID: front) {
-                Issue.record("无法确认目标应用时不应直贴")
-                return true
+        // 按 PID 缺失、非正、正值相等或不同划分，穷举版本、焦点、授权和发送结果。
+        let pids: [pid_t?] = [nil, -1, 0, 1, 2]
+        for changed in [false, true] {
+            if changed {
+                board.clearContents()
+                board.setString("new", forType: .string)
             }
-            #expect(skipped == .copiedOnly)
+            for target in pids {
+                for front in pids {
+                    for mask in 0..<4 {
+                        let allowed = mask & 1 != 0
+                        let succeeds = mask & 2 != 0
+                        let shouldPost = !changed && allowed && (target ?? 0) > 0 && target == front
+                        var posted = false
+                        let result = PasteExecutor.delayedPaste(on: board, writtenCount: written,
+                            targetPID: target, frontPID: front, allowPaste: allowed) {
+                            posted = true
+                            return succeeds
+                        }
+                        #expect(posted == shouldPost)
+                        switch result {
+                        case .failed: #expect(changed || (shouldPost && !succeeds))
+                        case .copiedOnly: #expect(!changed && !shouldPost)
+                        case .pasted: #expect(shouldPost && succeeds)
+                        case .copiedOnlyAccessibilityDenied: Issue.record("此阶段不应改变辅助功能授权结果")
+                        }
+                    }
+                }
+            }
+            #expect(board.string(forType: .string) == (changed ? "new" : "selected"))
         }
-        board.clearContents()
-        board.setString("new", forType: .string)
-        let result = PasteExecutor.delayedPaste(on: board, writtenCount: written, targetPID: 1, frontPID: 1) {
-            Issue.record("剪贴板改变后仍发送了粘贴快捷键")
-            return true
-        }
-        guard case .failed = result else {
-            Issue.record("应取消直贴")
-            return
-        }
-        #expect(board.string(forType: .string) == "new")
     }
 
     @Test("PrivacyGuard blocks concealed, transient, 1Password, internal, and blacklisted sources")
     func privacyGuardFiltering() {
         let guardEngine = PrivacyGuard(ignoredBundleIDs: ["com.1password.1password", "com.apple.Passwords"])
 
-        // Standard sensitive markers
-        #expect(guardEngine.shouldIgnore(pasteboardTypes: ["public.utf8-plain-text", "org.nspasteboard.ConcealedType"], sourceBundleID: "com.apple.Safari") == true)
-        #expect(guardEngine.shouldIgnore(pasteboardTypes: ["org.nspasteboard.TransientType"], sourceBundleID: "com.apple.Safari") == true)
-        #expect(guardEngine.shouldIgnore(pasteboardTypes: ["org.nspasteboard.AutoGeneratedType"], sourceBundleID: "com.apple.Safari") == true)
-        #expect(guardEngine.shouldIgnore(pasteboardTypes: ["com.agilebits.onepassword"], sourceBundleID: "com.apple.Safari") == true)
-
-        // Internal self-paste marker
-        #expect(guardEngine.shouldIgnore(pasteboardTypes: ["public.utf8-plain-text", ClioConstants.internalSourceUTI], sourceBundleID: "com.apple.Notes") == true)
-
-        // Bundle ID blacklist
-        #expect(guardEngine.shouldIgnore(pasteboardTypes: ["public.utf8-plain-text"], sourceBundleID: "com.1password.1password") == true)
-        #expect(guardEngine.shouldIgnore(pasteboardTypes: ["public.utf8-plain-text"], sourceBundleID: "com.apple.Passwords") == true)
-
-        // Normal copy passes
-        #expect(guardEngine.shouldIgnore(pasteboardTypes: ["public.utf8-plain-text"], sourceBundleID: "com.apple.Notes") == false)
+        let plain = "public.utf8-plain-text"
+        let blocked = ["org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType",
+                       "org.nspasteboard.AutoGeneratedType", "com.agilebits.onepassword",
+                       ClioConstants.internalSourceUTI, "Vendor.CONCEALED", "OnePassword.custom"]
+        for type in blocked {
+            for types in [[type], [plain, type], [type, plain]] {
+                #expect(guardEngine.shouldIgnore(pasteboardTypes: types, sourceBundleID: "com.apple.Notes"))
+            }
+        }
+        for id in ["com.1password.1password", "com.apple.Passwords"] {
+            #expect(guardEngine.shouldIgnore(pasteboardTypes: [plain], sourceBundleID: id))
+        }
+        #expect(!guardEngine.shouldIgnore(pasteboardTypes: [plain], sourceBundleID: "com.apple.Notes"))
     }
 
     @Test("PrivacyGuard pause and resume lifecycle")
     func privacyGuardPauseResume() {
         let guardEngine = PrivacyGuard(ignoredBundleIDs: [])
-        let t0 = Date(timeIntervalSince1970: 10_000)
-
-        guardEngine.pause(for: .fifteenMinutes, now: t0)
-        #expect(guardEngine.shouldIgnore(pasteboardTypes: ["public.utf8-plain-text"], sourceBundleID: "com.apple.Notes", now: t0.addingTimeInterval(60)) == true)
-        #expect(guardEngine.shouldIgnore(pasteboardTypes: ["public.utf8-plain-text"], sourceBundleID: "com.apple.Notes", now: t0.addingTimeInterval(16 * 60)) == false)
-
-        guardEngine.pause(for: .untilResumed, now: t0)
-        #expect(guardEngine.shouldIgnore(pasteboardTypes: ["public.utf8-plain-text"], sourceBundleID: "com.apple.Notes", now: t0.addingTimeInterval(999_999)) == true)
-
-        guardEngine.resume()
-        #expect(guardEngine.shouldIgnore(pasteboardTypes: ["public.utf8-plain-text"], sourceBundleID: "com.apple.Notes", now: t0) == false)
+        let start = Date(timeIntervalSince1970: 10_000)
+        for (duration, seconds) in [(PauseDuration.fifteenMinutes, 900.0), (.oneHour, 3600.0)] {
+            for elapsed in [0, seconds - 1, seconds, seconds + 1] {
+                guardEngine.pause(for: .untilResumed, now: start)
+                guardEngine.pause(for: duration, now: start)
+                let now = start.addingTimeInterval(elapsed)
+                #expect(guardEngine.shouldIgnore(pasteboardTypes: [], sourceBundleID: nil, now: now) == (elapsed < seconds))
+            }
+            guardEngine.pause(for: duration, now: start)
+            guardEngine.pause(for: .untilResumed, now: start)
+            #expect(guardEngine.pausedUntilDate == nil)
+            #expect(guardEngine.shouldIgnore(pasteboardTypes: [], sourceBundleID: nil, now: start.addingTimeInterval(999_999)))
+            guardEngine.resume()
+            #expect(!guardEngine.isPaused)
+        }
     }
 
     @MainActor
@@ -426,7 +446,7 @@ struct ClipCaptureTests {
         monitor.start()
         defer { monitor.stop() }
         let gif = try #require(Data(base64Encoded: "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="))
-        for (files, images) in [(false, true), (true, false), (true, true)] {
+        for (files, images) in [(false, false), (false, true), (true, false), (true, true)] {
             store.update {
                 $0.captureFiles = files
                 $0.captureImages = images

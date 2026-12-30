@@ -122,7 +122,7 @@ public enum ShelfKeyRouter {
         if modifiers.contains(.command),
            !modifiers.contains(.control),
            !modifiers.contains(.option),
-           let idx = digitIndex(forKeyCode: keyCode) {
+           let idx = digitKeys.firstIndex(of: keyCode) {
             let mode: PasteMode = modifiers.contains(.shift) ? .plainText : .originalFormat
             return .pasteAtIndex(index: idx, mode: mode)
         }
@@ -143,30 +143,17 @@ public enum ShelfKeyRouter {
             return context.isSearchFocused ? .passToResponder : .jumpToEnd
         }
 
-        // 6. Search field active: respect IME composition, allow Enter to paste & DownArrow to return to cards
-        if context.isSearchFocused {
-            if context.hasMarkedText {
-                return .passToResponder
-            }
-            if keyCode == kVK_Return || keyCode == kVK_KeypadEnter {
-                let mode: PasteMode = modifiers.contains(.shift) ? .plainText : .originalFormat
-                return .pasteSelected(mode: mode, simulatePaste: true)
-            }
-            if keyCode == kVK_DownArrow && modifiers.isEmpty {
-                return .unfocusSearchToCards
-            }
-            return .passToResponder
-        }
-
-        // 7. Card browsing mode
-        if keyCode == kVK_Space && modifiers.isEmpty {
-            return .toggleQuickLook
-        }
-
+        // 输入法组字时把回车交给候选框。其余情况下搜索框和卡片共用相同的粘贴规则。
+        if context.isSearchFocused && context.hasMarkedText { return .passToResponder }
         if keyCode == kVK_Return || keyCode == kVK_KeypadEnter {
             let mode: PasteMode = modifiers.contains(.shift) ? .plainText : .originalFormat
             return .pasteSelected(mode: mode, simulatePaste: true)
         }
+        if context.isSearchFocused {
+            return keyCode == kVK_DownArrow && modifiers.isEmpty ? .unfocusSearchToCards : .passToResponder
+        }
+
+        if keyCode == kVK_Space && modifiers.isEmpty { return .toggleQuickLook }
 
         if keyCode == kVK_LeftArrow && modifiers.isEmpty {
             return .moveSelection(delta: -1)
@@ -193,18 +180,5 @@ public enum ShelfKeyRouter {
         return .passToResponder
     }
 
-    private static func digitIndex(forKeyCode keyCode: Int) -> Int? {
-        switch keyCode {
-        case kVK_1: return 0
-        case kVK_2: return 1
-        case kVK_3: return 2
-        case kVK_4: return 3
-        case kVK_5: return 4
-        case kVK_6: return 5
-        case kVK_7: return 6
-        case kVK_8: return 7
-        case kVK_9: return 8
-        default: return nil
-        }
-    }
+    private static let digitKeys = [kVK_1, kVK_2, kVK_3, kVK_4, kVK_5, kVK_6, kVK_7, kVK_8, kVK_9]
 }

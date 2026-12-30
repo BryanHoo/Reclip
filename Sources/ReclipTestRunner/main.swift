@@ -265,41 +265,22 @@ let tests: [(name: String, body: () throws -> Void)] = [
     ("ClipStorage: SHA-256 deduplication & bump-to-top", {
         let (db, dir) = try makeTempDB()
         defer { try? FileManager.default.removeItem(at: dir) }
-
-        let r1 = try db.upsertClip(NewClipPayload(
-            contentHash: "hash-aaa",
-            contentType: .text,
-            title: "Hello Clio",
-            plainText: "Hello Clio",
-            representations: [ClipRepresentationInput(uti: "public.utf8-plain-text", data: Data("Hello Clio".utf8))],
-            timestamp: 1000
-        ))
-        try assertEqual(r1.wasDeduplicated, false)
-
-        _ = try db.upsertClip(NewClipPayload(
-            contentHash: "hash-bbb",
-            contentType: .text,
-            title: "Second",
-            plainText: "Second",
-            representations: [ClipRepresentationInput(uti: "public.utf8-plain-text", data: Data("Second".utf8))],
-            timestamp: 2000
-        ))
-
-        let r1Again = try db.upsertClip(NewClipPayload(
-            contentHash: "hash-aaa",
-            contentType: .text,
-            title: "Hello Clio",
-            plainText: "Hello Clio",
-            representations: [ClipRepresentationInput(uti: "public.utf8-plain-text", data: Data("Hello Clio".utf8))],
-            timestamp: 3000
-        ))
-        try assertEqual(r1Again.wasDeduplicated, true)
-        try assertEqual(r1Again.item.id, r1.item.id)
-
-        let history = try db.fetchHistory(limit: 10, offset: 0, contentType: nil)
+        func copy(_ text: String, at time: TimeInterval) throws -> UpsertResult {
+            let bytes = Data(text.utf8)
+            return try db.upsertClip(.init(contentHash: DeduplicationFingerprint.contentHash(type: .text, data: bytes),
+                contentType: .text, title: text, plainText: text,
+                representations: [.init(uti: "public.utf8-plain-text", data: bytes)], timestamp: time))
+        }
+        let first = try copy("Hello Clio", at: 1000)
+        try assertTrue(!first.wasDeduplicated)
+        _ = try copy("Second", at: 2000)
+        let again = try copy("Hello Clio", at: 3000)
+        try assertTrue(again.wasDeduplicated)
+        try assertEqual(again.item.id, first.item.id)
+        let history = try db.fetchHistory()
         try assertEqual(history.count, 2)
-        try assertEqual(history[0].id, r1.item.id)
-        try assertEqual(history[0].lastCopiedAt, 3000)
+        try assertEqual(history.first?.id, first.item.id)
+        try assertEqual(history.first?.lastCopiedAt, 3000)
     }),
 
     ("ClipStorage: BlobStore (>64KB) & 480px thumbnail generation", {
@@ -704,90 +685,38 @@ let tests: [(name: String, body: () throws -> Void)] = [
     }),
 
     ("Deduplication: strategies (bump/keepPosition/ignore/disabled) & scopes (all/24h/consecutive)", {
-        let (db, dir) = try makeTempDB()
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        // 1. mergeKeepPosition
-        let keepPosPolicy = DeduplicationPolicy(strategy: .mergeKeepPosition, scope: .allHistory)
-        let a = try db.upsertClip(NewClipPayload(
-            contentHash: "h-a",
-            contentType: .text,
-            title: "Alpha",
-            plainText: "Alpha",
-            representations: [ClipRepresentationInput(uti: "public.utf8-plain-text", data: Data("Alpha".utf8))],
-            timestamp: 1000
-        ), policy: keepPosPolicy)
-        let b = try db.upsertClip(NewClipPayload(
-            contentHash: "h-b",
-            contentType: .text,
-            title: "Beta",
-            plainText: "Beta",
-            representations: [ClipRepresentationInput(uti: "public.utf8-plain-text", data: Data("Beta".utf8))],
-            timestamp: 2000
-        ), policy: keepPosPolicy)
-        let aDup = try db.upsertClip(NewClipPayload(
-            contentHash: "h-a",
-            contentType: .text,
-            title: "Alpha",
-            plainText: "Alpha",
-            representations: [ClipRepresentationInput(uti: "public.utf8-plain-text", data: Data("Alpha".utf8))],
-            timestamp: 3000
-        ), policy: keepPosPolicy)
-        try assertEqual(aDup.wasDeduplicated, true)
-        try assertEqual(aDup.item.id, a.item.id)
-        try assertEqual(aDup.item.lastCopiedAt, 1000, "mergeKeepPosition should preserve original timestamp")
-        try assertEqual(aDup.item.duplicateCount, 1)
-
-        let h1 = try db.fetchHistory(limit: 10, offset: 0, contentType: nil)
-        try assertEqual(h1[0].id, b.item.id, "Beta should remain at top")
-
-        // 2. consecutiveOnly: Alpha is NOT latest (Beta is latest), so Alpha creates a new entry
-        let consecutivePolicy = DeduplicationPolicy(strategy: .mergeAndBumpToTop, scope: .consecutiveOnly)
-        let aNonConsecutive = try db.upsertClip(NewClipPayload(
-            contentHash: "h-a",
-            contentType: .text,
-            title: "Alpha",
-            plainText: "Alpha",
-            representations: [ClipRepresentationInput(uti: "public.utf8-plain-text", data: Data("Alpha".utf8))],
-            timestamp: 4000
-        ), policy: consecutivePolicy)
-        try assertEqual(aNonConsecutive.wasDeduplicated, false)
-
-        // Immediately repeating Alpha now IS consecutive -> deduplicated
-        let aConsecutive = try db.upsertClip(NewClipPayload(
-            contentHash: "h-a",
-            contentType: .text,
-            title: "Alpha",
-            plainText: "Alpha",
-            representations: [ClipRepresentationInput(uti: "public.utf8-plain-text", data: Data("Alpha".utf8))],
-            timestamp: 4500
-        ), policy: consecutivePolicy)
-        try assertEqual(aConsecutive.wasDeduplicated, true)
-        try assertEqual(aConsecutive.item.id, aNonConsecutive.item.id)
-
-        // 3. recent24Hours: >24h later creates new entry
-        let recent24Policy = DeduplicationPolicy(strategy: .mergeAndBumpToTop, scope: .recent24Hours)
-        let aLater = try db.upsertClip(NewClipPayload(
-            contentHash: "h-a",
-            contentType: .text,
-            title: "Alpha",
-            plainText: "Alpha",
-            representations: [ClipRepresentationInput(uti: "public.utf8-plain-text", data: Data("Alpha".utf8))],
-            timestamp: 4500 + 90_000
-        ), policy: recent24Policy)
-        try assertEqual(aLater.wasDeduplicated, false)
-
-        // 4. disabled: always inserts new entry
-        let disabledPolicy = DeduplicationPolicy(strategy: .disabled)
-        let aDisabled = try db.upsertClip(NewClipPayload(
-            contentHash: "h-a",
-            contentType: .text,
-            title: "Alpha",
-            plainText: "Alpha",
-            representations: [ClipRepresentationInput(uti: "public.utf8-plain-text", data: Data("Alpha".utf8))],
-            timestamp: 4500 + 90_100
-        ), policy: disabledPolicy)
-        try assertEqual(aDisabled.wasDeduplicated, false)
+        // 在每种策略和范围下重放相同的操作，分别验证隔条、连续和超时复制。
+        for strategy in DeduplicationStrategy.allCases {
+            for scope in DeduplicationScope.allCases {
+                let (db, dir) = try makeTempDB()
+                defer { try? FileManager.default.removeItem(at: dir) }
+                let policy = DeduplicationPolicy(strategy: strategy, scope: scope)
+                func copy(_ text: String, at time: TimeInterval) throws -> UpsertResult {
+                    try db.upsertClip(.init(contentHash: text, contentType: .text, title: text, plainText: text,
+                        representations: [.init(uti: "public.utf8-plain-text", data: Data(text.utf8))],
+                        timestamp: time), policy: policy)
+                }
+                let first = try copy("Alpha", at: 1000).item
+                let second = try copy("Beta", at: 2000).item
+                let next = try copy("Alpha", at: 3000)
+                let merged = strategy != .disabled && scope != .consecutiveOnly
+                let preserved = merged && strategy != .mergeAndBumpToTop
+                try assertEqual(next.wasDeduplicated, merged)
+                try assertEqual(next.item.id == first.id, merged)
+                try assertEqual(next.item.lastCopiedAt, preserved ? 1000 : 3000)
+                try assertEqual(next.item.duplicateCount, merged ? 1 : 0)
+                try assertEqual(try db.fetchHistory().first?.id, preserved ? second.id : next.item.id)
+                let consecutive = try copy("Alpha", at: 4500)
+                try assertEqual(consecutive.wasDeduplicated, strategy != .disabled)
+                try assertEqual(consecutive.item.id == next.item.id, strategy != .disabled)
+                let later = try copy("Alpha", at: 94_500)
+                try assertEqual(later.wasDeduplicated, strategy != .disabled && scope != .recent24Hours)
+                let all = try db.fetchHistory()
+                let stats = try db.deduplicationStats()
+                try assertEqual(stats.totalDeduplicatedHits + all.count, 5)
+                try assertEqual(stats.itemsWithDuplicates, all.filter { $0.duplicateCount > 0 }.count)
+            }
+        }
     }),
 
     ("Deduplication: cross-format text upgrade, whitespace/URL/color normalization & image pixel hash", {

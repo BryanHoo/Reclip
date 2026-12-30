@@ -71,122 +71,80 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
             }
         }
 
-        let effectiveDedupKey: String
-        if let explicit = payload.dedupKey, !explicit.isEmpty {
-            effectiveDedupKey = explicit
-        } else {
-            effectiveDedupKey = DeduplicationFingerprint.computeKey(
-                contentType: payload.contentType,
-                plainText: payload.plainText,
-                previewMeta: meta,
-                filePaths: meta.filePaths,
-                imagePixelHash: meta.imagePixelHash,
-                fallbackHash: payload.contentHash,
-                policy: policy
-            )
-        }
+        let explicitKey = payload.dedupKey.flatMap { $0.isEmpty ? nil : $0 }
+        let effectiveDedupKey = explicitKey ?? DeduplicationFingerprint.computeKey(
+            contentType: payload.contentType, plainText: payload.plainText, previewMeta: meta,
+            fallbackHash: payload.contentHash, policy: policy
+        )
 
         var preparedReps: [(uti: String, inlineData: Data?, blobHash: String?, byteSize: Int64)] = []
         var totalByteSize: Int64 = 0
         var generatedThumbnailPath: String?
 
+        func insertRepresentations(in db: Database, for id: String) throws {
+            for rep in preparedReps {
+                try db.execute(sql: """
+                    INSERT INTO clip_representations (item_id, uti, inline_data, blob_hash, byte_size)
+                    VALUES (?, ?, ?, ?, ?)
+                    """, arguments: [id, rep.uti, rep.inlineData, rep.blobHash, rep.byteSize])
+            }
+        }
+
         func mergeDuplicate(in db: Database, beforePreparation: Bool) throws -> UpsertResult? {
-            // 设置切换时可能还有旧规则的采集在排队。混合指纹不能当作同一规则的完整缓存。
-            if let stored = try storedKeyPolicy(db), stored != policy.keyPolicy || payload.dedupKey != nil {
+            let stored = try storedKeyPolicy(db)
+            if stored != nil, stored != policy.keyPolicy || explicitKey != nil {
                 try db.execute(sql: "DELETE FROM dedup_state")
             }
-            if policy.isEnabled,
-               let existingRow = try findMatchingDuplicateRow(
-                   in: db,
-                   contentHash: payload.contentHash,
-                   dedupKey: effectiveDedupKey,
-                   timestamp: payload.timestamp,
-                   policy: policy
-               ) {
-                if beforePreparation && (existingRow["content_type"] as String) != ContentType.image.rawValue {
-                    return nil
-                }
-                if let thumb = generatedThumbnailPath {
-                    try? FileManager.default.removeItem(at: blobStore.thumbnailURL(for: thumb))
-                }
+            guard policy.isEnabled, let row = try findMatchingDuplicateRow(
+                in: db, payload: payload, dedupKey: effectiveDedupKey, policy: policy,
+                trustKey: stored == policy.keyPolicy || explicitKey != nil
+            ) else { return nil }
 
-                let existingID: String = existingRow["id"]
-                let existingTypeRaw: String = existingRow["content_type"]
-                let existingType = ContentType(rawValue: existingTypeRaw) ?? .text
-                let existingBundleID: String? = existingRow["source_bundle_id"]
-                let existingAppName: String? = existingRow["source_app_name"]
-                let newBundleID: String? = payload.sourceBundleID ?? existingBundleID
-                let newAppName: String? = payload.sourceAppName ?? existingAppName
+            let id: String = row["id"]
+            let type = ContentType(rawValue: row["content_type"]) ?? .text
+            if beforePreparation && type != .image { return nil }
+            if let path = generatedThumbnailPath {
+                try? FileManager.default.removeItem(at: blobStore.thumbnailURL(for: path))
+            }
 
-                switch policy.strategy {
-                case .ignoreDuplicate:
-                    try db.execute(
-                        sql: "UPDATE clip_items SET duplicate_count = duplicate_count + 1 WHERE id = ?",
-                        arguments: [existingID]
-                    )
-
-                case .mergeKeepPosition:
-                    try db.execute(
-                        sql: """
-                        UPDATE clip_items
-                        SET duplicate_count = duplicate_count + 1, dedup_key = ?
+            switch policy.strategy {
+            case .ignoreDuplicate:
+                try db.execute(sql: "UPDATE clip_items SET duplicate_count = duplicate_count + 1 WHERE id = ?",
+                               arguments: [id])
+            case .mergeKeepPosition, .mergeAndBumpToTop:
+                if policy.strategy == .mergeAndBumpToTop {
+                    try db.execute(sql: """
+                        UPDATE clip_items SET last_copied_at = ?, source_bundle_id = coalesce(?, source_bundle_id),
+                            source_app_name = coalesce(?, source_app_name), duplicate_count = duplicate_count + 1, dedup_key = ?
                         WHERE id = ?
-                        """,
-                        arguments: [effectiveDedupKey, existingID]
-                    )
-                    if policy.keepRicherFormatOnMerge,
-                       DeduplicationFingerprint.formatRichnessScore(for: payload.contentType)
-                           > DeduplicationFingerprint.formatRichnessScore(for: existingType) {
-                        try upgradeItemFormat(
-                            db: db,
-                            itemID: existingID,
-                            newType: payload.contentType,
-                            newReps: preparedReps,
-                            totalByteSize: totalByteSize
-                        )
-                    }
-
-                case .mergeAndBumpToTop:
-                    try db.execute(
-                        sql: """
-                        UPDATE clip_items
-                        SET last_copied_at = ?, source_bundle_id = ?, source_app_name = ?,
-                            duplicate_count = duplicate_count + 1, dedup_key = ?
-                        WHERE id = ?
-                        """,
-                        arguments: [payload.timestamp, newBundleID, newAppName, effectiveDedupKey, existingID]
-                    )
-                    if policy.keepRicherFormatOnMerge,
-                       DeduplicationFingerprint.formatRichnessScore(for: payload.contentType)
-                           > DeduplicationFingerprint.formatRichnessScore(for: existingType) {
-                        try upgradeItemFormat(
-                            db: db,
-                            itemID: existingID,
-                            newType: payload.contentType,
-                            newReps: preparedReps,
-                            totalByteSize: totalByteSize
-                        )
-                    }
-
-                case .disabled:
-                    break
+                        """, arguments: [payload.timestamp, payload.sourceBundleID, payload.sourceAppName, effectiveDedupKey, id])
+                } else {
+                    try db.execute(sql: "UPDATE clip_items SET duplicate_count = duplicate_count + 1, dedup_key = ? WHERE id = ?",
+                                   arguments: [effectiveDedupKey, id])
+                }
+                if policy.keepRicherFormatOnMerge,
+                   DeduplicationFingerprint.formatRichnessScore(for: payload.contentType)
+                    > DeduplicationFingerprint.formatRichnessScore(for: type) {
+                    try db.execute(sql: "UPDATE clip_items SET content_type = ?, byte_size = ? WHERE id = ?",
+                                   arguments: [payload.contentType.rawValue, totalByteSize, id])
+                    try db.execute(sql: "DELETE FROM clip_representations WHERE item_id = ?", arguments: [id])
+                    try insertRepresentations(in: db, for: id)
                 }
 
-                // 同一路径的文件可能已被替换。合并时只同步本次采集的预览权限，保留自定义标题等元数据。
-                if existingType == .file, payload.contentType == .file, policy.strategy != .ignoreDuplicate {
-                    var previous = PreviewMetadata.fromJSONString(existingRow["preview_meta_json"])
+                // 同一路径的文件可能已被替换。只同步预览权限，保留自定义标题等元数据。
+                if type == .file, payload.contentType == .file {
+                    var previous = PreviewMetadata.fromJSONString(row["preview_meta_json"])
                     if previous.fileReferenceOnly != meta.fileReferenceOnly {
                         previous.fileReferenceOnly = meta.fileReferenceOnly
                         try db.execute(sql: "UPDATE clip_items SET preview_meta_json = ? WHERE id = ?",
-                                       arguments: [previous.toJSONString(), existingID])
+                                       arguments: [previous.toJSONString(), id])
                     }
                 }
-
-                let updatedRow = try Row.fetchOne(db, sql: "SELECT * FROM clip_items WHERE id = ?", arguments: [existingID])!
-                return UpsertResult(item: Self.clipItem(from: updatedRow), wasDeduplicated: true)
+            case .disabled:
+                return nil
             }
-
-            return nil
+            let updated = try Row.fetchOne(db, sql: "SELECT * FROM clip_items WHERE id = ?", arguments: [id])!
+            return UpsertResult(item: Self.clipItem(from: updated), wasDeduplicated: true)
         }
 
         // 同类型图片合并不需要升级格式。先在短事务内尝试合并，避免生成无用的原图和缩略图。
@@ -245,15 +203,7 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
                 ]
             )
 
-            for rep in preparedReps {
-                try db.execute(
-                    sql: """
-                    INSERT INTO clip_representations (item_id, uti, inline_data, blob_hash, byte_size)
-                    VALUES (?, ?, ?, ?, ?)
-                    """,
-                    arguments: [candidateID, rep.uti, rep.inlineData, rep.blobHash, rep.byteSize]
-                )
-            }
+            try insertRepresentations(in: db, for: candidateID)
 
             let item = ClipItem(
                 id: candidateID,
@@ -276,80 +226,32 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
     }
 
     private func findMatchingDuplicateRow(
-        in db: Database,
-        contentHash: String,
-        dedupKey: String,
-        timestamp: TimeInterval,
-        policy: DeduplicationPolicy
+        in db: Database, payload: NewClipPayload, dedupKey: String,
+        policy: DeduplicationPolicy, trustKey: Bool
     ) throws -> Row? {
-        switch policy.scope {
-        case .consecutiveOnly:
-            guard let latest = try Row.fetchOne(
-                db,
-                sql: "SELECT * FROM clip_items ORDER BY last_copied_at DESC LIMIT 1"
-            ) else {
-                return nil
+        var sql = "SELECT * FROM clip_items"
+        var args: StatementArguments = []
+        if policy.scope != .consecutiveOnly {
+            sql += " WHERE (dedup_key = ? OR content_hash = ?)"
+            args = [dedupKey, payload.contentHash]
+            if policy.scope == .recent24Hours {
+                sql += " AND last_copied_at >= ?"
+                args += [payload.timestamp - 86_400]
             }
-            let latestHash: String = latest["content_hash"]
-            let latestDedupKey: String? = latest["dedup_key"]
-            if latestDedupKey == dedupKey || latestHash == contentHash {
-                return latest
+        }
+        // 旧指纹只能定位候选项。按当前规则复核，跳过误匹配时仍要检查更早的精确副本。
+        // 连续模式只允许查看第一条，即使它的指纹已经失效。
+        sql += " ORDER BY last_copied_at DESC, rowid"
+        if trustKey || policy.scope == .consecutiveOnly { sql += " LIMIT 1" }
+        let rows = try Row.fetchCursor(db, sql: sql, arguments: args)
+        while let row = try rows.next() {
+            if (row["content_hash"] as String) == payload.contentHash
+                || (trustKey && (row["dedup_key"] as String?) == dedupKey)
+                || computeDedupKeyAndUpdatedMeta(for: row, db: db, policy: policy).0 == dedupKey {
+                return row.copy()
             }
-            let (computed, _) = computeDedupKeyAndUpdatedMeta(for: latest, db: db, policy: policy)
-            return computed == dedupKey ? latest : nil
-
-        case .recent24Hours:
-            let cutoff = timestamp - 86_400
-            return try Row.fetchOne(
-                db,
-                sql: """
-                SELECT * FROM clip_items
-                WHERE last_copied_at >= ?
-                  AND (dedup_key = ? OR content_hash = ?)
-                ORDER BY last_copied_at DESC
-                LIMIT 1
-                """,
-                arguments: [cutoff, dedupKey, contentHash]
-            )
-
-        case .allHistory:
-            return try Row.fetchOne(
-                db,
-                sql: """
-                SELECT * FROM clip_items
-                WHERE dedup_key = ? OR content_hash = ?
-                ORDER BY last_copied_at DESC
-                LIMIT 1
-                """,
-                arguments: [dedupKey, contentHash]
-            )
         }
-    }
-
-    private func upgradeItemFormat(
-        db: Database,
-        itemID: String,
-        newType: ContentType,
-        newReps: [(uti: String, inlineData: Data?, blobHash: String?, byteSize: Int64)],
-        totalByteSize: Int64
-    ) throws {
-        try db.execute(
-            sql: "UPDATE clip_items SET content_type = ?, byte_size = ? WHERE id = ?",
-            arguments: [newType.rawValue, totalByteSize, itemID]
-        )
-        try db.execute(
-            sql: "DELETE FROM clip_representations WHERE item_id = ?",
-            arguments: [itemID]
-        )
-        for rep in newReps {
-            try db.execute(
-                sql: """
-                INSERT INTO clip_representations (item_id, uti, inline_data, blob_hash, byte_size)
-                VALUES (?, ?, ?, ?, ?)
-                """,
-                arguments: [itemID, rep.uti, rep.inlineData, rep.blobHash, rep.byteSize]
-            )
-        }
+        return nil
     }
 
     // MARK: - Queries
@@ -553,12 +455,8 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
             }
             for name in thumbnails.compactMap({ $0 }) where name.hasSuffix(".jpg") && !name.contains("/") {
                 let used = try Int.fetchOne(db, sql: """
-                    SELECT 1 FROM clip_items WHERE thumbnail_path = ?
-                    OR CASE WHEN json_valid(preview_meta_json) THEN
-                        ? IN (json_extract(preview_meta_json, '$.linkThumbnailPath'),
-                              json_extract(preview_meta_json, '$.linkFaviconPath')) END
-                    LIMIT 1
-                    """, arguments: [name, name])
+                    SELECT 1 FROM clip_thumbnail_paths WHERE path = ? LIMIT 1
+                    """, arguments: [name])
                 if used == nil { obsolete.append(blobStore.thumbnailURL(for: name)) }
             }
         }
@@ -641,7 +539,9 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
             }
             // 未改动时保留原格式；实际编辑后富文本不再有与新内容匹配的格式数据。
             let original = ContentType(rawValue: row["content_type"]) ?? .text
-            guard original != .image, original != .file, (row["plain_text"] as String?) != newText else { return }
+            // Swift 字符串相等允许不同的 Unicode 组合形式，粘贴与精确指纹要求逐字节相同。
+            guard original != .image, original != .file,
+                  (row["plain_text"] as String?)?.utf8.elementsEqual(newData) != true else { return }
             // 链接、色值和格式信息都由正文派生；仅保留独立于正文的用户备注和来源配色。
             let previous = PreviewMetadata.fromJSONString(row["preview_meta_json"])
             var meta = classification.previewMeta
@@ -886,13 +786,15 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
     }
 
     private func applyKeyUpdates(_ updates: [KeyUpdate], db: Database) throws {
+        // 规则变化可能涉及整库，复用编译好的语句。仅补齐图片指纹时才触发预览更新。
         for (id, key, metaJSON) in updates {
             try Task.checkCancellation()
             if let metaJSON {
-                try db.execute(sql: "UPDATE clip_items SET dedup_key = ?, preview_meta_json = ? WHERE id = ?",
-                               arguments: [key, metaJSON, id])
+                try db.cachedStatement(sql: "UPDATE clip_items SET dedup_key = ?, preview_meta_json = ? WHERE id = ?")
+                    .execute(arguments: [key, metaJSON, id])
             } else {
-                try db.execute(sql: "UPDATE clip_items SET dedup_key = ? WHERE id = ?", arguments: [key, id])
+                try db.cachedStatement(sql: "UPDATE clip_items SET dedup_key = ? WHERE id = ?")
+                    .execute(arguments: [key, id])
             }
         }
     }
@@ -929,34 +831,33 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
         // 刷新到读取分组之间不能切换规则，否则严格匹配也可能返回宽松匹配的结果。
         dedupLock.lock()
         defer { dedupLock.unlock() }
-        try refreshDedupKeys(policy: policy)
-        try Task.checkCancellation()
-        return try dbPool.read { db in
-            // 在同一读快照里统计总数、筛选重复指纹。普通单例无需加载正文或解码元数据。
+        // 实例锁不覆盖其他连接或采集。若刷新后有写入切换了规则，必须重新取得一致的读快照。
+        while true {
+            try refreshDedupKeys(policy: policy)
+            try Task.checkCancellation()
+            if let report = try duplicateReport(policy: policy) { return report }
+        }
+    }
+
+    private func duplicateReport(policy: DeduplicationPolicy) throws -> DuplicateScanReport? {
+        try dbPool.read { db in
+            guard try storedKeyPolicy(db) == policy.keyPolicy else { return nil }
             let count = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM clip_items") ?? 0
-            let rows = try Row.fetchAll(db, sql: """
+            let rows = try Row.fetchCursor(db, sql: """
                 SELECT * FROM clip_items WHERE dedup_key IN (
                     SELECT dedup_key FROM clip_items GROUP BY dedup_key HAVING COUNT(*) > 1
                 ) ORDER BY last_copied_at DESC, created_at DESC
                 """)
-            guard !rows.isEmpty else { return DuplicateScanReport(groups: [], scannedItemCount: count) }
-            let pinnedIDs = Set(try String.fetchAll(db, sql: "SELECT DISTINCT item_id FROM pinboard_items"))
-
             var buckets: [String: [ClipItem]] = [:]
             var keyOrder: [String] = []
-
-            for row in rows {
+            while let row = try rows.next() {
                 try Task.checkCancellation()
-                let item = Self.clipItem(from: row)
                 let key: String = row["dedup_key"]
-
-                if buckets[key] == nil {
-                    keyOrder.append(key)
-                    buckets[key] = [item]
-                } else {
-                    buckets[key]?.append(item)
-                }
+                if buckets[key] == nil { keyOrder.append(key) }
+                buckets[key, default: []].append(Self.clipItem(from: row))
             }
+            guard !buckets.isEmpty else { return DuplicateScanReport(groups: [], scannedItemCount: count) }
+            let pinnedIDs = Set(try String.fetchAll(db, sql: "SELECT DISTINCT item_id FROM pinboard_items"))
 
             var groups: [DuplicateGroup] = []
             for key in keyOrder {
@@ -1013,14 +914,17 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
 
                 // 扫描后可能改过内容或切换过去重规则。即使新旧文本归一化后相同，
                 // 也不能按旧快照删除用户刚编辑的记录。检查与删除必须在同一写事务内。
-                func unchangedRow(_ item: ClipItem) throws -> Row? {
-                    try Row.fetchOne(db, sql: """
+                func unchangedItem(_ item: ClipItem) throws -> ClipItem? {
+                    guard let row = try Row.fetchOne(db, sql: """
                         SELECT * FROM clip_items WHERE id = ? AND dedup_key = ? AND content_hash = ?
-                        """, arguments: [item.id, group.dedupKey, item.contentHash])
+                        """, arguments: [item.id, group.dedupKey, item.contentHash]) else { return nil }
+                    let current = Self.clipItem(from: row)
+                    // 备注不参与指纹。空备注保存为 nil，非空备注按原始字节核对，避免丢掉扫描后的编辑。
+                    let title = current.previewMeta.customTitle ?? ""
+                    guard title.utf8.elementsEqual((item.previewMeta.customTitle ?? "").utf8) else { return nil }
+                    return current
                 }
-                guard let primaryRow = try unchangedRow(group.primaryItem) else { continue }
-
-                var primary = Self.clipItem(from: primaryRow)
+                guard var primary = try unchangedItem(group.primaryItem) else { continue }
                 var primaryMeta = primary.previewMeta
                 var maxLastCopied = primary.lastCopiedAt
                 var minCreated = primary.createdAt
@@ -1034,9 +938,7 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
                 var existingDuplicateIDs: [String] = []
 
                 for dup in group.duplicateItems {
-                    guard dup.id != primary.id, let dupRow = try unchangedRow(dup) else { continue }
-
-                    let dupItem = Self.clipItem(from: dupRow)
+                    guard dup.id != primary.id, let dupItem = try unchangedItem(dup) else { continue }
                     existingDuplicateIDs.append(dupItem.id)
                     reclaimedBytes += dupItem.byteSize
                     maxLastCopied = max(maxLastCopied, dupItem.lastCopiedAt)
@@ -1074,48 +976,23 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
                         richerSourceSize = dupItem.byteSize
                     }
 
-                    // Preserve all pinboard memberships on the primary item
-                    let boardRows = try Row.fetchAll(
-                        db,
-                        sql: "SELECT pinboard_id, sort_order, pinned_at FROM pinboard_items WHERE item_id = ?",
-                        arguments: [dupItem.id]
-                    )
-                    for bRow in boardRows {
-                        try db.execute(
-                            sql: """
-                            INSERT OR IGNORE INTO pinboard_items (pinboard_id, item_id, sort_order, pinned_at)
-                            VALUES (?, ?, ?, ?)
-                            """,
-                            arguments: [bRow["pinboard_id"], primary.id, bRow["sort_order"], bRow["pinned_at"]]
-                        )
-                        if db.changesCount > 0 {
-                            preservedPinboardLinks += 1
-                        }
-                    }
+                    // 在同一事务内取归档并集，已存在的归档保留原排序。
+                    try db.execute(sql: """
+                        INSERT OR IGNORE INTO pinboard_items (pinboard_id, item_id, sort_order, pinned_at)
+                        SELECT pinboard_id, ?, sort_order, pinned_at FROM pinboard_items WHERE item_id = ?
+                        """, arguments: [primary.id, dupItem.id])
+                    preservedPinboardLinks += db.changesCount
                 }
 
                 guard !existingDuplicateIDs.isEmpty else { continue }
 
                 if let richerID = richerSourceID {
-                    let richerReps = try Row.fetchAll(
-                        db,
-                        sql: "SELECT uti, inline_data, blob_hash, byte_size FROM clip_representations WHERE item_id = ?",
-                        arguments: [richerID]
-                    )
-                    if !richerReps.isEmpty {
-                        try db.execute(
-                            sql: "DELETE FROM clip_representations WHERE item_id = ?",
-                            arguments: [primary.id]
-                        )
-                        for repRow in richerReps {
-                            try db.execute(
-                                sql: """
-                                INSERT INTO clip_representations (item_id, uti, inline_data, blob_hash, byte_size)
-                                VALUES (?, ?, ?, ?, ?)
-                                """,
-                                arguments: [primary.id, repRow["uti"], repRow["inline_data"], repRow["blob_hash"], repRow["byte_size"]]
-                            )
-                        }
+                    // 源卡片稍后会删除。直接转移表示，避免把内联图片读到 Swift 再逐个写回。
+                    if try Int.fetchOne(db, sql: "SELECT 1 FROM clip_representations WHERE item_id = ? LIMIT 1",
+                                        arguments: [richerID]) != nil {
+                        try db.execute(sql: "DELETE FROM clip_representations WHERE item_id = ?", arguments: [primary.id])
+                        try db.execute(sql: "UPDATE clip_representations SET item_id = ? WHERE item_id = ?",
+                                       arguments: [primary.id, richerID])
                         primary.contentType = richerSourceType
                         primary.byteSize = richerSourceSize
                     }
@@ -1170,18 +1047,12 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
 
     public func deduplicationStats() throws -> DeduplicationStats {
         try dbPool.read { db in
-            let totalHits = try Int.fetchOne(
-                db,
-                sql: "SELECT COALESCE(SUM(duplicate_count), 0) FROM clip_items"
-            ) ?? 0
-            let itemsWithDuplicates = try Int.fetchOne(
-                db,
-                sql: "SELECT COUNT(*) FROM clip_items WHERE duplicate_count > 0"
-            ) ?? 0
-            return DeduplicationStats(
-                totalDeduplicatedHits: totalHits,
-                itemsWithDuplicates: itemsWithDuplicates
-            )
+            // 零次命中的行不影响任何一个统计量，非零记录只需遍历一次。
+            let row = try Row.fetchOne(db, sql: """
+                SELECT coalesce(sum(duplicate_count), 0) AS hits, count(*) FILTER (WHERE duplicate_count > 0) AS items
+                FROM clip_items WHERE duplicate_count <> 0
+                """)!
+            return DeduplicationStats(totalDeduplicatedHits: row["hits"], itemsWithDuplicates: row["items"])
         }
     }
 
@@ -1191,7 +1062,12 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
         policy: DeduplicationPolicy
     ) -> (String, String?) {
         let type = ContentType(rawValue: row["content_type"]) ?? .text
-        var meta = PreviewMetadata.fromJSONString(row["preview_meta_json"])
+        // 纯文本和富文本的匹配只看正文及回退哈希，重建时无需解码每条卡片的 JSON。
+        var meta: PreviewMetadata
+        switch type {
+        case .text, .code, .html, .rtf: meta = PreviewMetadata()
+        case .image, .file, .color, .link: meta = PreviewMetadata.fromJSONString(row["preview_meta_json"])
+        }
         var updatedMetaJSON: String?
 
         if type == .image,
@@ -1221,8 +1097,6 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
             contentType: type,
             plainText: row["plain_text"],
             previewMeta: meta,
-            filePaths: meta.filePaths,
-            imagePixelHash: meta.imagePixelHash,
             fallbackHash: row["content_hash"],
             policy: policy
         )
@@ -1566,22 +1440,8 @@ public final class DatabaseManager: ClipStorageProtocol, Sendable {
                 db,
                 sql: "SELECT DISTINCT blob_hash FROM clip_representations WHERE blob_hash IS NOT NULL"
             )
-            var thumbs = Set(try String.fetchAll(
-                db,
-                sql: "SELECT DISTINCT thumbnail_path FROM clip_items WHERE thumbnail_path IS NOT NULL"
-            ))
-            // 合并后的卡片也可能引用链接图片，不能只按当前内容类型过滤。
-            let links = try Row.fetchAll(db, sql: """
-                SELECT json_extract(preview_meta_json, '$.linkThumbnailPath') AS thumb,
-                       json_extract(preview_meta_json, '$.linkFaviconPath') AS icon
-                FROM clip_items WHERE CASE WHEN json_valid(preview_meta_json)
-                    THEN thumb IS NOT NULL OR icon IS NOT NULL END
-                """)
-            for row in links {
-                if let path: String = row["thumb"] { thumbs.insert(path) }
-                if let path: String = row["icon"] { thumbs.insert(path) }
-            }
-            return (Set(blobs), thumbs)
+            let thumbs = try String.fetchAll(db, sql: "SELECT path FROM clip_thumbnail_paths")
+            return (Set(blobs), Set(thumbs))
         }
 
         let deletedBlobs = try blobStore.deleteBlobs(excluding: referencedBlobs)

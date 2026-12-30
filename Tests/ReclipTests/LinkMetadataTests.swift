@@ -43,8 +43,14 @@ func boundedLinkDownloads() async throws {
     let session = URLSession(configuration: config)
     defer { session.invalidateAndCancel() }
     let url = URL(string: "https://example.invalid/")!
-    let exact = try await LinkMetadataWorker.download(url, session: session, maxBytes: 4)
-    #expect(exact?.0 == Data("abcd".utf8))
+    let bytes = Data("abcd".utf8)
+    for limit in -1...8 {
+        for prefix in [false, true] {
+            let expected = limit <= 0 || (!prefix && limit < bytes.count) ? nil : Data(bytes.prefix(limit))
+            let response = try await LinkMetadataWorker.download(url, session: session, maxBytes: limit, allowPrefix: prefix)
+            #expect(response?.0 == expected)
+        }
+    }
     let stream = url.appendingPathComponent("stream")
     let html = try await LinkMetadataWorker.download(stream, session: session, maxBytes: 3, allowPrefix: true)
     #expect(html?.0 == Data("abc".utf8))

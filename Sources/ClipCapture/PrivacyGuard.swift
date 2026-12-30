@@ -17,7 +17,13 @@ public final class PrivacyGuard: Sendable {
     private struct State: Sendable {
         var ignoredBundleIDs: Set<String>
         var isPausedManually: Bool = false
-        var pausedUntil: Date? = nil
+        var pausedUntil: Date?
+
+        // 菜单和轮询共享到期判断。在锁内清掉已过期的时间，手动暂停只能显式解除。
+        mutating func isPaused(at now: Date) -> Bool {
+            if let deadline = pausedUntil, now >= deadline { pausedUntil = nil }
+            return isPausedManually || pausedUntil != nil
+        }
     }
 
     private let state: OSAllocatedUnfairLock<State>
@@ -31,49 +37,20 @@ public final class PrivacyGuard: Sendable {
         sourceBundleID: String?,
         now: Date = Date()
     ) -> Bool {
-        // 1. Check pause state
-        let paused = state.withLock { s -> Bool in
-            if s.isPausedManually { return true }
-            if let until = s.pausedUntil {
-                if now < until {
-                    return true
-                } else {
-                    s.pausedUntil = nil
-                }
-            }
-            return false
+        let blocked = state.withLock { s in
+            if s.isPaused(at: now) { return true }
+            return sourceBundleID.map(s.ignoredBundleIDs.contains) ?? false
         }
-        if paused { return true }
-
-        // 2. Check standard and vendor sensitive pasteboard markers
-        for type in pasteboardTypes {
-            if Self.concealedTypes.contains(type) {
-                return true
-            }
+        if blocked { return true }
+        return pasteboardTypes.contains { type in
+            if Self.concealedTypes.contains(type) { return true }
             let lower = type.lowercased()
-            if lower.contains("onepassword") || lower.contains("concealed") {
-                return true
-            }
+            return lower.contains("onepassword") || lower.contains("concealed")
         }
-
-        // 3. Check app bundle ID blacklist
-        if let bundleID = sourceBundleID {
-            let isBlacklisted = state.withLock { $0.ignoredBundleIDs.contains(bundleID) }
-            if isBlacklisted { return true }
-        }
-
-        return false
     }
 
     public var isPaused: Bool {
-        state.withLock { s in
-            if s.isPausedManually { return true }
-            if let until = s.pausedUntil {
-                if Date() < until { return true }
-                s.pausedUntil = nil
-            }
-            return false
-        }
+        state.withLock { $0.isPaused(at: Date()) }
     }
 
     public var pausedUntilDate: Date? {
@@ -82,16 +59,8 @@ public final class PrivacyGuard: Sendable {
 
     public func pause(for duration: PauseDuration, now: Date = Date()) {
         state.withLock { s in
-            switch duration {
-            case .untilResumed:
-                s.isPausedManually = true
-                s.pausedUntil = nil
-            case .fifteenMinutes, .oneHour:
-                s.isPausedManually = false
-                if let interval = duration.timeInterval {
-                    s.pausedUntil = now.addingTimeInterval(interval)
-                }
-            }
+            s.isPausedManually = duration == .untilResumed
+            s.pausedUntil = duration.timeInterval.map(now.addingTimeInterval)
         }
     }
 

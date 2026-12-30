@@ -39,8 +39,8 @@ struct ClipStorageTests {
         return out as Data
     }
 
-    @Test("Reclip uses its own directory and never opens the legacy Clio database")
-    func independentStorage() throws {
+    @Test("Reclip uses its own directory and never opens the legacy Clio database", arguments: [0, 1, 4096])
+    func independentStorage(size: Int) throws {
         #expect(DatabaseManager.defaultBaseDirectory().lastPathComponent == "Reclip")
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -48,7 +48,7 @@ struct ClipStorageTests {
 
         // 旧库即使无法打开，也不应阻止新库初始化或被替换。
         let legacy = dir.appendingPathComponent("clio.sqlite")
-        let original = Data("legacy".utf8)
+        let original = Data(repeating: 0xFF, count: size)
         try original.write(to: legacy)
         let db = try DatabaseManager(baseDirectory: dir)
         #expect(db.databaseURL.lastPathComponent == "reclip.sqlite")
@@ -232,26 +232,106 @@ struct ClipStorageTests {
         #expect(try db.scanDuplicates(policy: relaxed).totalDuplicateItemCount == 2)
     }
 
-    @Test("Concurrent duplicate scans each use the requested matching rules")
-    func concurrentDuplicateScans() async throws {
+    @Test("Concurrent duplicate scans each use the requested matching rules", arguments: [true, false])
+    func concurrentDuplicateScans(separateConnections: Bool) async throws {
         let (db, dir) = try makeTempDB()
         defer { try? FileManager.default.removeItem(at: dir) }
         for text in ["one", " one "] {
             _ = try db.upsertClip(NewClipPayload(contentHash: text, contentType: .text,
                 title: text, plainText: text, representations: []), policy: .init(strategy: .disabled))
         }
+        let other = separateConnections ? try DatabaseManager(baseDirectory: dir) : db
         try await withThrowingTaskGroup(of: Void.self) { group in
             for ignoreWhitespace in [false, true] {
                 group.addTask {
                     let policy = DeduplicationPolicy(ignoreWhitespaceDifferences: ignoreWhitespace)
-                    for _ in 0..<10 {
-                        let report = try db.scanDuplicates(policy: policy)
+                    let storage = ignoreWhitespace ? db : other
+                    for _ in 0..<50 {
+                        let report = try storage.scanDuplicates(policy: policy)
                         #expect(report.totalDuplicateItemCount == (ignoreWhitespace ? 1 : 0))
                     }
                 }
             }
             try await group.waitForAll()
         }
+    }
+
+    @Test("Switching to strict whitespace matching never merges a stale relaxed key",
+          arguments: DeduplicationScope.allCases)
+    func strictCapture(scope: DeduplicationScope) throws {
+        let (db, dir) = try makeTempDB()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let strict = DeduplicationPolicy(scope: scope, ignoreWhitespaceDifferences: false)
+        for (index, space) in [" ", "\t", "\r\n", "\u{3000}"].enumerated() {
+            let text = "sample-\(index)"
+            let padded = space + text + space
+            _ = try db.upsertClip(.init(contentHash: padded, contentType: .text, title: text,
+                                        plainText: padded, representations: []))
+            try db.rebuildDedupKeys(policy: .default)
+            // 设置已生效，后台重算尚未开始。旧指纹碰巧等于这次严格匹配的目标。
+            let incoming = NewClipPayload(contentHash: text, contentType: .text, title: text,
+                                          plainText: text, representations: [])
+            let result = try db.upsertClip(incoming, policy: strict)
+            #expect(!result.wasDeduplicated)
+            #expect(try db.upsertClip(incoming, policy: strict).wasDeduplicated)
+        }
+        #expect(try db.scanDuplicates(policy: strict).totalDuplicateItemCount == 0)
+        #expect(try db.scanDuplicates(policy: .default).totalDuplicateItemCount == 4)
+    }
+
+    @Test("A stale match cannot hide an older exact copy inside the selected time range",
+          arguments: DeduplicationScope.allCases, [86_399, 86_400, 86_401])
+    func exactCapture(scope: DeduplicationScope, age: Int) throws {
+        let (db, dir) = try makeTempDB()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        func payload(_ text: String, at time: Int) -> NewClipPayload {
+            NewClipPayload(contentHash: text, contentType: .text, title: text,
+                           plainText: text, representations: [], timestamp: Double(time))
+        }
+        let disabled = DeduplicationPolicy(strategy: .disabled)
+        let first = try db.upsertClip(payload("a", at: 0), policy: disabled).item
+        _ = try db.upsertClip(payload(" a ", at: 1), policy: disabled)
+        try db.rebuildDedupKeys(policy: .default)
+        let copied = try db.upsertClip(payload("a", at: age),
+            policy: .init(scope: scope, ignoreWhitespaceDifferences: false))
+        let match = scope == .allHistory || (scope == .recent24Hours && age <= 86_400)
+        #expect(copied.wasDeduplicated == match)
+        #expect((copied.item.id == first.id) == match)
+    }
+
+    @Test("Text edits preserve exact UTF-8 even for canonically equivalent Unicode")
+    func exactEdits() throws {
+        let (db, dir) = try makeTempDB()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        for text in ["é", "안녕", "Ångström"] {
+            let original = text.decomposedStringWithCanonicalMapping
+            let item = try db.upsertClip(.init(contentHash: text, contentType: .html, title: text,
+                plainText: original, representations: [.init(uti: "public.html", data: Data(original.utf8))])).item
+            for edited in [text, original] {
+                try db.updatePlainText(itemID: item.id, newText: edited)
+                let current = try #require(try db.fetchItem(id: item.id))
+                #expect(current.plainText.map { Data($0.utf8) } == Data(edited.utf8))
+                let reps = try PasteExecutor.prepareRepresentations(item: current, mode: .originalFormat, storage: db)
+                #expect(reps == [.init(uti: "public.utf8-plain-text", data: Data(edited.utf8))])
+            }
+        }
+    }
+
+    @Test("Manual titles edited after a scan survive cleanup", arguments: [true, false], ["changed", "é"])
+    func staleTitleEdit(editPrimary: Bool, suffix: String) throws {
+        let (db, dir) = try makeTempDB()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        for name in ["first", "second"] {
+            let item = try db.upsertClip(.init(contentHash: "same", contentType: .text, title: "same",
+                plainText: "same", representations: []), policy: .init(strategy: .disabled)).item
+            try db.updateCustomTitle(itemID: item.id, customTitle: name + "e\u{301}")
+        }
+        let group = try #require(db.scanDuplicates(policy: .default).groups.first)
+        let edited = editPrimary ? group.primaryItem : group.duplicateItems[0]
+        let title = String(edited.title.dropLast()) + suffix
+        try db.updateCustomTitle(itemID: edited.id, customTitle: title)
+        #expect(try db.mergeDuplicateGroups([group]).removedItemCount == 0)
+        #expect(try db.fetchItem(id: edited.id)?.previewMeta.customTitle?.utf8.elementsEqual(title.utf8) == true)
     }
 
     @Test("A stale duplicate scan cannot merge edited cards", arguments: [true, false])
@@ -462,49 +542,25 @@ struct ClipStorageTests {
         let (db, dir) = try makeTempDB()
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let p1 = NewClipPayload(
-            contentHash: "hash-aaa",
-            contentType: .text,
-            title: "Hello Clio",
-            plainText: "Hello Clio",
-            sourceBundleID: "com.apple.TextEdit",
-            sourceAppName: "TextEdit",
-            representations: [ClipRepresentationInput(uti: "public.utf8-plain-text", data: Data("Hello Clio".utf8))],
-            timestamp: 1000
-        )
-        let r1 = try db.upsertClip(p1)
-        #expect(r1.wasDeduplicated == false)
-
-        let p2 = NewClipPayload(
-            contentHash: "hash-bbb",
-            contentType: .text,
-            title: "Second Clip",
-            plainText: "Second Clip",
-            representations: [ClipRepresentationInput(uti: "public.utf8-plain-text", data: Data("Second Clip".utf8))],
-            timestamp: 2000
-        )
-        _ = try db.upsertClip(p2)
-
-        // Copy first item again at newer timestamp
-        let p1Again = NewClipPayload(
-            contentHash: "hash-aaa",
-            contentType: .text,
-            title: "Hello Clio",
-            plainText: "Hello Clio",
-            representations: [ClipRepresentationInput(uti: "public.utf8-plain-text", data: Data("Hello Clio".utf8))],
-            timestamp: 3000
-        )
-        let r1Again = try db.upsertClip(p1Again)
-        #expect(r1Again.wasDeduplicated == true)
-        #expect(r1Again.item.id == r1.item.id)
-
-        let history = try db.fetchHistory(limit: 10, offset: 0, contentType: nil)
-        #expect(history.count == 2)
-        #expect(history[0].id == r1.item.id)
-        #expect(history[0].lastCopiedAt == 3000)
+        func copy(_ text: String, at time: TimeInterval, source: Bool = false) throws -> UpsertResult {
+            let data = Data(text.utf8)
+            return try db.upsertClip(.init(contentHash: DeduplicationFingerprint.contentHash(type: .text, data: data),
+                contentType: .text, title: text, plainText: text,
+                sourceBundleID: source ? "com.apple.TextEdit" : nil, sourceAppName: source ? "TextEdit" : nil,
+                representations: [.init(uti: "public.utf8-plain-text", data: data)], timestamp: time))
+        }
+        let first = try copy("Hello Clio", at: 1000, source: true)
+        #expect(!first.wasDeduplicated)
+        let second = try copy("Second Clip", at: 2000)
+        let again = try copy("Hello Clio", at: 3000)
+        #expect(again.wasDeduplicated && again.item.id == first.item.id)
+        #expect(again.item.sourceBundleID == first.item.sourceBundleID)
+        #expect(again.item.sourceAppName == first.item.sourceAppName)
+        #expect(try db.fetchHistory().map(\.id) == [first.item.id, second.item.id])
+        #expect(again.item.lastCopiedAt == 3000 && again.item.duplicateCount == 1)
         let card = try #require(try db.searchShelfClips(query: "", contentType: .text, limit: 1).first)
         #expect(card.preview.lastCopiedAt == 3000)
-        #expect(card.preview.duplicateCount == r1Again.item.duplicateCount)
+        #expect(card.preview.duplicateCount == again.item.duplicateCount)
     }
 
     @Test("Large payload (>64KB) uses BlobStore and generates 480px thumbnail")
@@ -546,12 +602,16 @@ struct ClipStorageTests {
     func literalSearch() throws {
         let (db, dir) = try makeTempDB()
         defer { try? FileManager.default.removeItem(at: dir) }
-        for text in ["50%", "a_b", "wow!", "other"] {
+        let symbols = ["!", "%", "_", "a"]
+        let texts = symbols.flatMap { a in symbols.map { a + $0 } } + ["50%", "a_b", "wow!", "other"]
+        for text in texts {
             _ = try db.upsertClip(NewClipPayload(contentHash: text, contentType: .text,
                 title: text, plainText: text, representations: []))
         }
-        for (query, text) in [("%", "50%"), ("_", "a_b"), ("!", "wow!"), ("_b", "a_b")] {
-            #expect(try db.searchClips(query: query).map(\.title) == [text])
+        for query in symbols + ["_b"] + texts.prefix(16) {
+            let expected = Set(texts.filter { $0.contains(query) })
+            #expect(try Set(db.searchClips(query: query).map(\.title)) == expected)
+            #expect(try Set(db.searchShelfClips(query: query).map(\.preview.title)) == expected)
         }
     }
 
@@ -632,6 +692,138 @@ struct ClipStorageTests {
         #expect(try db.searchClips(query: "jtb", limit: 1, fromEnd: true).map(\.id) == [r1.item.id])
     }
 
+    @Test("Pinyin matches track text and OCR changes without duplicating or losing pages")
+    func sparsePinyin() throws {
+        let (db, dir) = try makeTempDB()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let ids = try (0..<8).map { i in
+            try db.upsertClip(.init(contentHash: String(i), contentType: .text, title: "note",
+                plainText: "note \(i)", representations: [], timestamp: 1)).item.id
+        }
+        // 同一时间的记录交替从空拼音变为正文、OCR 或两者命中。查询顺序以记录插入顺序为准。
+        for phase in 0...3 {
+            var expected: [String] = []
+            for (index, id) in ids.enumerated() {
+                let mask = (index + phase) % 4
+                try db.updatePlainText(itemID: id, newText: mask & 1 == 0 ? "note" : "剪贴板 jtb")
+                try db.updateOCRText(itemID: id, ocrText: mask & 2 == 0 ? "" : "剪贴板")
+                if mask != 0 { expected.append(id) }
+            }
+            for query in ["jt", "J T B", "jtb", "jiantieban"] {
+                #expect(try db.searchClips(query: query).map(\.id) == expected)
+                for reverse in [true, false] {
+                    let order = reverse ? Array(expected.reversed()) : expected
+                    let pages = try stride(from: 0, to: ids.count, by: 2).flatMap {
+                        try db.searchShelfClips(query: query, limit: 2, offset: $0, fromEnd: reverse).map(\.id)
+                    }
+                    #expect(pages == order)
+                }
+            }
+        }
+    }
+
+    @Test("Migration, deletion and GC preserve every live thumbnail reference", arguments: 1...7)
+    func sharedThumbnails(mask: Int) throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let queue = try DatabaseQueue(path: dir.appendingPathComponent("reclip.sqlite").path)
+        try SchemaMigrations.makeMigrator().migrate(queue, upTo: "v5_consistent_fallback_keys")
+        let name = "shared.jpg"
+        let ids = (0..<3).filter { mask & (1 << $0) != 0 }
+        // 主图、网页缩略图、网站图标可跨记录共用同一文件。旧版无效 JSON 不能中断升级。
+        try queue.write { db in
+            for i in ids {
+                let meta = PreviewMetadata(linkThumbnailPath: i == 1 ? name : nil, linkFaviconPath: i == 2 ? name : nil)
+                try db.execute(sql: """
+                    INSERT INTO clip_items(id, content_hash, content_type, title, thumbnail_path, preview_meta_json,
+                                           created_at, last_copied_at, duplicate_count)
+                    VALUES (?, 'hash', 'text', 'old', ?, ?, 1, 1, ?)
+                    """, arguments: [String(i), i == 0 ? name : nil, i == 0 ? "{" : meta.toJSONString(), i])
+            }
+        }
+        try queue.close()
+        let db = try DatabaseManager(baseDirectory: dir)
+        _ = try db.saveThumbnailData(Data([1]), filename: name)
+        let policy = RetentionPolicy(maxItemCount: nil, maxAgeDays: nil, maxStorageBytes: nil)
+        for (index, id) in ids.enumerated() {
+            let live = ids[index...]
+            #expect(try db.deduplicationStats() == DeduplicationStats(
+                totalDeduplicatedHits: live.reduce(0, +), itemsWithDuplicates: live.filter { $0 > 0 }.count))
+            _ = try db.runGarbageCollection(policy: policy)
+            #expect(try Data(contentsOf: db.thumbnailURL(for: name)) == Data([1]))
+            try db.deleteItem(id: String(id))
+            #expect(FileManager.default.fileExists(atPath: db.thumbnailURL(for: name).path) == (live.count > 1))
+        }
+        #expect(try db.deduplicationStats() == DeduplicationStats(totalDeduplicatedHits: 0, itemsWithDuplicates: 0))
+    }
+
+    @Test("History cleanup agrees with the newest fitting prefix and is idempotent", arguments: 0..<8)
+    func retentionModel(mask: Int) throws {
+        for budget in 1...6 {
+            let (db, dir) = try makeTempDB()
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let board = try db.createPinboard(name: "saved")
+            var expected: [String] = []
+            var remaining = budget
+            // 时间相同，以插入顺序打破平局。单条超过预算的记录跳过，总量超限后不能用旧小条目填空。
+            for (i, size) in [2, 4, 1].enumerated() {
+                let id = try db.upsertClip(.init(contentHash: String(i), contentType: .text, title: String(i),
+                    plainText: String(i), representations: [.init(uti: "public.utf8-plain-text",
+                    data: Data(repeating: 65, count: size))], timestamp: 1)).item.id
+                if mask & (1 << i) != 0 {
+                    try db.addItem(id, toPinboard: board.id)
+                } else {
+                    if size > budget { continue }
+                    remaining -= size
+                    if remaining < 0 { continue }
+                }
+                expected.append(id)
+            }
+            let policy = RetentionPolicy(maxItemCount: nil, maxAgeDays: nil, maxStorageBytes: Int64(budget))
+            let report = try db.runGarbageCollection(policy: policy)
+            #expect(report.deletedItemCount == 3 - expected.count)
+            #expect(try db.fetchHistory().map(\.id) == expected)
+            #expect(try db.runGarbageCollection(policy: policy).deletedItemCount == 0)
+        }
+    }
+
+    @Test("Backup replay and duplicate cleanup preserve board membership and original representations",
+          arguments: [true, false])
+    func backupMerge(keepRicher: Bool) throws {
+        let (source, dir) = try makeTempDB()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let policy = DeduplicationPolicy(strategy: .disabled)
+        let plain = ClipRepresentationInput(uti: "public.utf8-plain-text", data: Data("same".utf8))
+        let rich = ClipRepresentationInput(uti: "public.html", data: Data(repeating: 65, count: 70_000))
+        let old = try source.upsertClip(.init(contentHash: "html", contentType: .html, title: "same",
+            plainText: "same", representations: [plain, rich], timestamp: 1), policy: policy).item
+        let new = try source.upsertClip(.init(contentHash: "text", contentType: .text, title: "same",
+            plainText: "same", representations: [plain], timestamp: 2), policy: policy).item
+        var union = Set<String>()
+        for mask in 0...3 {
+            let board = try source.createPinboard(name: String(mask))
+            if mask & 1 != 0 { try source.addItem(old.id, toPinboard: board.id) }
+            if mask & 2 != 0 { try source.addItem(new.id, toPinboard: board.id) }
+            if mask != 0 { union.insert(board.id) }
+        }
+        let zip = dir.appendingPathComponent("archive.zip")
+        try source.exportBackup(to: zip)
+        let db = try DatabaseManager(baseDirectory: dir.appendingPathComponent("target"))
+        #expect(try db.importBackup(from: zip).importedItems == 2)
+        try db.updateCustomTitle(itemID: new.id, customTitle: "local")
+        #expect(try db.importBackup(from: zip) == BackupImportReport(importedItems: 0, importedPinboards: 0))
+        let groups = try db.scanDuplicates(policy: policy).groups
+        let report = try db.mergeDuplicateGroups(groups, keepRicherFormat: keepRicher)
+        #expect(report.removedItemCount == 1 && report.preservedPinboardLinks == 1)
+        #expect(try db.pinboardIDs(forItemID: new.id) == union)
+        let merged = try #require(try db.fetchItem(id: new.id))
+        #expect(merged.title == "local" && merged.duplicateCount == 1)
+        let reps = try PasteExecutor.prepareRepresentations(item: merged, mode: .originalFormat, storage: db)
+        #expect(reps == (keepRicher ? [plain, rich] : [plain]))
+        #expect(try db.mergeDuplicateGroups(groups).removedItemCount == 0)
+    }
+
     @Test("Allocated storage counts shared blobs once and separates mixed formats")
     func allocatedStorage() throws {
         let (db, dir) = try makeTempDB()
@@ -691,23 +883,12 @@ struct ClipStorageTests {
         let largePinned = Data(repeating: 0x11, count: 80 * 1024)
         let largeExpired = Data(repeating: 0x22, count: 80 * 1024)
 
-        let pinnedItem = try db.upsertClip(NewClipPayload(
-            contentHash: "hash-pinned-old",
-            contentType: .text,
-            title: "Pinned Old",
-            plainText: "Important snippet",
-            representations: [ClipRepresentationInput(uti: "public.utf8-plain-text", data: largePinned)],
-            timestamp: oldTimestamp
-        )).item
-
-        let expiredItem = try db.upsertClip(NewClipPayload(
-            contentHash: "hash-unpinned-old",
-            contentType: .text,
-            title: "Unpinned Old",
-            plainText: "Old disposable clip",
-            representations: [ClipRepresentationInput(uti: "public.utf8-plain-text", data: largeExpired)],
-            timestamp: oldTimestamp
-        )).item
+        func oldClip(_ text: String, data: Data) throws -> ClipItem {
+            try db.upsertClip(.init(contentHash: text, contentType: .text, title: text, plainText: text,
+                representations: [.init(uti: "public.utf8-plain-text", data: data)], timestamp: oldTimestamp)).item
+        }
+        let pinnedItem = try oldClip("Important snippet", data: largePinned)
+        let expiredItem = try oldClip("Delete me", data: largeExpired)
 
         let board = try db.createPinboard(name: "代码片段", colorHex: "#FF9500")
         try db.addItem(pinnedItem.id, toPinboard: board.id)
@@ -718,10 +899,8 @@ struct ClipStorageTests {
         #expect(report.deletedItemCount == 1)
         #expect(report.deletedBlobCount == 1)
 
-        let remaining = try db.fetchHistory(limit: 10, offset: 0, contentType: nil)
-        #expect(remaining.count == 1)
-        #expect(remaining[0].id == pinnedItem.id)
-        #expect(remaining[0].id != expiredItem.id)
+        #expect(try db.fetchHistory().map(\.id) == [pinnedItem.id])
+        #expect(try db.fetchItem(id: expiredItem.id) == nil)
 
         // Pinned item's blob must still be readable
         let pinnedReps = try db.fetchRepresentations(forItemID: pinnedItem.id)

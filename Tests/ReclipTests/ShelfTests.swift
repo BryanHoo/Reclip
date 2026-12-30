@@ -3,6 +3,7 @@ import AppKit
 import ClipCore
 import ClipStorage
 @testable import ClipUI
+import SwiftUI
 import Testing
 
 @MainActor
@@ -18,7 +19,15 @@ func shelfTargetScreen() {
         CGRect(x: -1280, y: 0, width: 1280, height: 800),
         CGRect(x: 0, y: 900, width: 1920, height: 1080)
     ]
-    #expect(ShelfWindowController.screenIndex(for: CGRect(x: -600, y: 200, width: 800, height: 500), screens: screens) == 1)
+    // 跨屏窗口水平移动，左右可见面积相同时优先主屏。再按比例缩放，选择应保持不变。
+    for scale: CGFloat in [0.5, 1, 2] {
+        let transform = CGAffineTransform(scaleX: scale, y: scale)
+        let scaled = screens.map { $0.applying(transform) }
+        for x in stride(from: -800, through: 0, by: 20) {
+            let frame = CGRect(x: x, y: 200, width: 800, height: 500).applying(transform)
+            #expect(ShelfWindowController.screenIndex(for: frame, screens: scaled) == (x < -400 ? 1 : 0))
+        }
+    }
     #expect(ShelfWindowController.screenIndex(for: CGRect(x: 40, y: -750, width: 900, height: 800), screens: screens) == 2)
     #expect(ShelfWindowController.screenIndex(for: CGRect(x: 0, y: 0, width: 1440, height: 900), screens: screens) == 0)
     #expect(ShelfWindowController.screenIndex(for: CGRect(x: 2000, y: 20, width: 900, height: 800), screens: screens) == nil)
@@ -28,6 +37,46 @@ func shelfTargetScreen() {
 @Suite(.serialized)
 @MainActor
 struct ShelfWindowTests {
+    @Test("Settings tabs respond across the full height of the navigation bar")
+    func settingsTabHitAreas() async throws {
+        _ = NSApplication.shared
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let defaults = try #require(UserDefaults(suiteName: dir.lastPathComponent))
+        defer {
+            defaults.removePersistentDomain(forName: dir.lastPathComponent)
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let model = SettingsViewModel(settingsStore: SettingsStore(defaults: defaults),
+            storage: try DatabaseManager(baseDirectory: dir), onDataChanged: {})
+        let controller = NSHostingController(rootView: SettingsView(viewModel: model, onCheckForUpdates: {}))
+        let window = NSWindow(contentViewController: controller)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.makeKeyAndOrderFront(nil)
+        controller.view.layoutSubtreeIfNeeded()
+        await Task.yield()
+
+        // 沿标签上、下内边距和中心从右向左点击，三条轨迹应按同样的次序切换所有设置页。
+        // 事件只发送给测试窗口，不移动指针，也不向系统事件队列注入点击。
+        let bounds = controller.view.bounds
+        for offset: CGFloat in [34, 45, 56] {
+            var visited: [SettingsTab] = []
+            for x in stride(from: bounds.maxX - 24, through: 180, by: -16) {
+                let point = NSPoint(x: x, y: bounds.height - offset)
+                let before = model.selectedTab
+                for type: NSEvent.EventType in [.leftMouseDown, .leftMouseUp] {
+                    let event = try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                        context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+                    window.sendEvent(event)
+                }
+                await Task.yield()
+                if model.selectedTab != before { visited.append(model.selectedTab) }
+            }
+            #expect(visited == Array(SettingsTab.allCases.reversed()), "纵向偏移 \(offset)")
+        }
+    }
+
     @Test("Changed and deleted clips cancel the action and refresh filtered results", arguments: [true, false])
     func staleShelfAction(delete: Bool) async throws {
         _ = NSApplication.shared
@@ -247,9 +296,18 @@ struct ShelfWindowTests {
         let original = shelf.panel
         let root = try #require(original.contentView)
         shelf.isScreenSharingMode = true
-        NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.didWakeNotification, object: NSWorkspace.shared)
-        shelf.toggle()
-        #expect(!shelf.isVisible)
+        // 各种唤醒与屏幕重配序列都不能解除屏幕共享锁定。
+        for sequence in 0..<8 {
+            for step in 0..<3 {
+                if sequence & (1 << step) == 0 {
+                    NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.didWakeNotification, object: NSWorkspace.shared)
+                } else {
+                    NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: NSApp)
+                }
+                shelf.toggle()
+                #expect(!shelf.isVisible)
+            }
+        }
         shelf.isScreenSharingMode = false
         shelf.toggle()
         let awake = shelf.panel
@@ -402,8 +460,8 @@ func fileImageCapture() async throws {
 }
 
 @MainActor
-@Test("Image caption shows original bytes and reserves shortcut space on narrow cards")
-func imageCaption() throws {
+@Test("Image caption shows original bytes and reserves shortcut space on narrow cards", arguments: [182, 215, 260])
+func imageCaption(width: Int) throws {
     _ = NSApplication.shared
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: dir) }
@@ -414,7 +472,7 @@ func imageCaption() throws {
                         previewMetaJSON: meta.toJSONString(), byteSize: 9000000)
     let card = ClipCardViewItem()
     let view = card.view
-    view.setFrameSize(NSSize(width: 182, height: 230))
+    view.setFrameSize(NSSize(width: width, height: 230))
     card.configure(with: item, index: 0, storage: db)
     view.layoutSubtreeIfNeeded()
     let labels = descendants(NSTextField.self, in: view)
@@ -474,14 +532,15 @@ func cardTextWrapping() throws {
     #expect(preview.frame.height < 2 * font.pointSize)
 }
 
-@Test("Reclip starts with defaults and leaves Clio settings and update reminders untouched")
-func independentPreferences() throws {
+@Test("Reclip starts with defaults and leaves Clio settings and update reminders untouched",
+      arguments: ["{}", "invalid", #"{"showMenuBarIcon":false,"fetchLinkThumbnails":true}"#])
+func independentPreferences(legacy: String) throws {
     let suite = "ReclipTests.\(UUID())"
     let defaults = try #require(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
 
     // 把旧键放入隔离的测试域，确保即使旧值可见，也不会回退读取或覆盖它们。
-    let old = Data(#"{"showMenuBarIcon":false,"fetchLinkThumbnails":true}"#.utf8)
+    let old = Data(legacy.utf8)
     defaults.set(old, forKey: "com.clio.settings.v1")
     defaults.set("first", forKey: "com.clio.updates.lastBoot")
     defaults.set("1.0", forKey: "com.clio.updates.ignoredVersion")

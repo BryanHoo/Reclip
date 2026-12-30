@@ -263,6 +263,49 @@ enum SchemaMigrations {
                 """)
         }
 
+        migrator.registerMigration("v8_sparse_indexes") { db in
+            // 拼音查询只接受非空字母串。空键永远不会命中，无需让每次英文搜索遍历这些行。
+            // 编辑和 OCR 都可能让键从空变为非空或反向变化，必须同时维护插入和移除。
+            let insertPinyin = """
+                INSERT INTO clip_pinyin(item_id, keys)
+                    SELECT new.id, keys FROM (
+                        SELECT reclip_pinyin(new.title, new.plain_text, new.ocr_text, new.source_app_name) AS keys
+                    ) WHERE keys <> '';
+                """
+            try db.execute(sql: """
+                DELETE FROM clip_pinyin WHERE keys = '';
+                DROP TRIGGER clip_pinyin_ai;
+                DROP TRIGGER clip_pinyin_au;
+                CREATE TRIGGER clip_pinyin_ai AFTER INSERT ON clip_items BEGIN
+                    \(insertPinyin)
+                END;
+                CREATE TRIGGER clip_pinyin_au AFTER UPDATE OF title, plain_text, ocr_text, source_app_name ON clip_items
+                WHEN old.title IS NOT new.title OR old.plain_text IS NOT new.plain_text
+                  OR old.ocr_text IS NOT new.ocr_text OR old.source_app_name IS NOT new.source_app_name
+                BEGIN
+                    DELETE FROM clip_pinyin WHERE item_id = old.id;
+                    \(insertPinyin)
+                END;
+                """)
+
+            // 仅索引实际存在的引用。单条删除和周期清理查询同一视图，避免逐条解析整库的预览 JSON。
+            // 旧库可能含无法解析的元数据，沿用旧查询的 json_valid 保护。
+            let paths = [
+                "thumbnail_path",
+                "CASE WHEN json_valid(preview_meta_json) THEN json_extract(preview_meta_json, '$.linkThumbnailPath') END",
+                "CASE WHEN json_valid(preview_meta_json) THEN json_extract(preview_meta_json, '$.linkFaviconPath') END"
+            ]
+            var queries: [String] = []
+            for (index, path) in paths.enumerated() {
+                try db.execute(sql: "CREATE INDEX idx_clip_path_\(index) ON clip_items(\(path)) WHERE \(path) IS NOT NULL")
+                queries.append("SELECT \(path) FROM clip_items WHERE \(path) IS NOT NULL")
+            }
+            try db.execute(sql: """
+                CREATE VIEW clip_thumbnail_paths(path) AS \(queries.joined(separator: " UNION ALL "));
+                CREATE INDEX idx_clip_duplicates ON clip_items(duplicate_count) WHERE duplicate_count <> 0;
+                """)
+        }
+
         return migrator
     }
 }
