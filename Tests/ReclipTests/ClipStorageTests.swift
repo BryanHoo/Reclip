@@ -322,6 +322,16 @@ struct ClipStorageTests {
         #expect(try db.searchClips(query: "Page title").first?.id == item.id)
     }
 
+    @Test("Content, deduplication and blob hashes retain the stored lowercase SHA-256 format")
+    func storedHashFormat() {
+        // 固定旧版输出，覆盖前导零和 0x00，避免多个入口共用编码器后互相掩盖错误。
+        let expected = "306f89347195cc05509ddca47462e259aac6fd01943d2557004ea6f26370cd58"
+        #expect(BlobStore.sha256Hex(for: Data("text\0hello".utf8)) == expected)
+        #expect(DeduplicationFingerprint.contentHash(type: .text, data: Data("hello".utf8)) == expected)
+        #expect(DeduplicationFingerprint.computeKey(contentType: .text, plainText: " hello ",
+            previewMeta: .init(), policy: .default) == expected)
+    }
+
     @Test("Compressed blobs keep their original content address, reject corruption and read legacy data")
     func compressedBlobs() throws {
         let (db, dir) = try makeTempDB()

@@ -183,6 +183,21 @@ public struct DeduplicationStats: Sendable, Equatable {
     }
 }
 
+extension SHA256.Digest {
+    private static let hexDigits = Array("0123456789abcdef".utf8)
+
+    // 历史指纹和 Blob 文件名都使用固定两位小写十六进制，直接写入字节以免逐个格式化。
+    package var lowercaseHex: String {
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(Self.byteCount * 2)
+        for byte in self {
+            bytes.append(Self.hexDigits[Int(byte >> 4)])
+            bytes.append(Self.hexDigits[Int(byte & 0x0f)])
+        }
+        return String(decoding: bytes, as: UTF8.self)
+    }
+}
+
 public enum DeduplicationFingerprint {
     // 精确哈希只取类型和原始字节，不受用户设置的 URL、色值或空白归一化影响。
     package static func contentHash(type: ContentType, data: Data) -> String {
@@ -190,7 +205,7 @@ public enum DeduplicationFingerprint {
         hasher.update(data: Data(type.rawValue.utf8))
         hasher.update(data: Data([0]))
         hasher.update(data: data)
-        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        return hasher.finalize().lowercaseHex
     }
 
     public static func formatRichnessScore(for contentType: ContentType) -> Int {
@@ -279,8 +294,7 @@ public enum DeduplicationFingerprint {
             }
         }
 
-        let digest = hasher.finalize()
-        return digest.map { String(format: "%02x", $0) }.joined()
+        return hasher.finalize().lowercaseHex
     }
 
     public static func normalizeText(_ text: String, ignoreWhitespace: Bool) -> String {

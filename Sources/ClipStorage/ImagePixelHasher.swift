@@ -1,3 +1,4 @@
+import ClipCore
 import CoreGraphics
 import CryptoKit
 import Foundation
@@ -46,7 +47,6 @@ public enum ImagePixelHasher {
         var hasher = SHA256()
         hasher.update(data: Data("\(cgImage.width)x\(cgImage.height)\0".utf8))
         hasher.update(data: buffer)
-        let digest = hasher.finalize()
-        return digest.map { String(format: "%02x", $0) }.joined()
+        return hasher.finalize().lowercaseHex
     }
 }

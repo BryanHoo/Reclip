@@ -95,38 +95,20 @@ public enum ContentClassifier {
                 )
             }
 
-            // 3c. Code heuristic
+            let type: ContentType
             if looksLikeCode(trimmed) {
-                return ClassificationResult(
-                    contentType: .code,
-                    title: makeTitle(from: trimmed),
-                    plainText: text,
-                    previewMeta: meta
-                )
-            }
-
-            // 3d. Rich text / HTML
-            if hasRTF {
-                return ClassificationResult(
-                    contentType: .rtf,
-                    title: makeTitle(from: trimmed),
-                    plainText: text,
-                    previewMeta: meta
-                )
-            }
-
-            if hasHTML {
-                return ClassificationResult(
-                    contentType: .html,
-                    title: makeTitle(from: trimmed),
-                    plainText: text,
-                    previewMeta: meta
-                )
+                type = .code
+            } else if hasRTF {
+                type = .rtf
+            } else if hasHTML {
+                type = .html
+            } else {
+                type = .text
             }
 
             return ClassificationResult(
-                contentType: .text,
-                title: makeTitle(from: trimmed),
+                contentType: type,
+                title: makeTitle(from: trimmed, singleLine: meta.lineCount == 1),
                 plainText: text,
                 previewMeta: meta
             )
@@ -251,6 +233,7 @@ public enum ContentClassifier {
         return url
     }
 
+    private static let codePrefixLength = 4096
     private static let codeKeywords = [
         "func ", "import ", "struct ", "class ", "enum ", "protocol ",
         "const ", "let ", "var ", "function ", "export ", "async ",
@@ -262,12 +245,33 @@ public enum ContentClassifier {
 
     // 标记均为 ASCII，按 UTF-8 字节匹配即可。每种标记只计分一次，达到阈值后立即结束。
     private static func codeScore(_ bytes: Data) -> Int {
+        // 长文本先记录出现过的相邻字节对。缺任意一对可排除该标记，完整匹配仍按原字节串判断。
+        func pair(_ a: UInt8, _ b: UInt8) -> Int { Int(a) << 8 | Int(b) }
+        var pairs: [Bool] = []
+        if bytes.count > codePrefixLength {
+            pairs = Array(repeating: false, count: 1 << 16)
+            bytes.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) in
+                for i in 1..<buffer.count {
+                    pairs[pair(buffer[i - 1], buffer[i])] = true
+                }
+            }
+        }
+
+        func contains(_ marker: Data) -> Bool {
+            if !pairs.isEmpty {
+                for (a, b) in zip(marker, marker.dropFirst()) where !pairs[pair(a, b)] {
+                    return false
+                }
+            }
+            return bytes.range(of: marker) != nil
+        }
+
         var score = 0
-        for kw in codeKeywords where bytes.range(of: kw) != nil {
+        for kw in codeKeywords where contains(kw) {
             score += 2
             if score >= 3 { return score }
         }
-        for tok in codeTokens where bytes.range(of: tok) != nil {
+        for tok in codeTokens where contains(tok) {
             score += 1
             if score >= 3 { return score }
         }
@@ -277,7 +281,7 @@ public enum ContentClassifier {
     public static func looksLikeCode(_ text: String) -> Bool {
         if text.hasPrefix("#!/") { return true }
         // 大段源码通常在开头就能确定类型。只有命中时才能提前返回，否则仍对全文独立计分。
-        if text.utf8.count > 4096, codeScore(Data(text.utf8.prefix(4096))) >= 3 { return true }
+        if text.utf8.count > codePrefixLength, codeScore(Data(text.utf8.prefix(codePrefixLength))) >= 3 { return true }
         let bytes = Data(text.utf8)
         if (text.hasPrefix("{") && text.hasSuffix("}")) || (text.hasPrefix("[") && text.hasSuffix("]")) {
             if bytes.range(of: Data("\":".utf8)) != nil { return true }
@@ -291,14 +295,15 @@ public enum ContentClassifier {
         return text.range(of: #"(?m)^(?:\t|  )"#, options: .regularExpression) != nil
     }
 
-    private static func makeTitle(from text: String) -> String {
-        // 调用方已去掉首尾空白，第一行就是标题。
-        let end = text.rangeOfCharacter(from: .newlines)?.lowerBound ?? text.endIndex
-        let firstLine = text[..<end]
-        let cleaned = firstLine.trimmingCharacters(in: .whitespacesAndNewlines)
-        if cleaned.count <= 80 {
-            return cleaned
+    private static func makeTitle(from text: String, singleLine: Bool) -> String {
+        // 正文已去掉首尾空白。单行时直接取前 80 个字符，避免为找换行和判断截断再遍历全文。
+        let line: String
+        if !singleLine, let end = text.rangeOfCharacter(from: .newlines)?.lowerBound {
+            line = text[..<end].trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            line = text
         }
-        return String(cleaned.prefix(80)) + "…"
+        let title = line.prefix(80)
+        return title.endIndex == line.endIndex ? line : String(title) + "…"
     }
 }
