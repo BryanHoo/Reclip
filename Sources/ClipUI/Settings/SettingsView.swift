@@ -740,13 +740,8 @@ struct SettingsView: View {
                         .interpolation(.high)
                         .frame(width: 34, height: 34)
                 }
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(ClioConstants.appName)
-                        .font(.system(size: 15, weight: .bold))
-                    Text("剪贴板偏好设置")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                }
+                Text(ClioConstants.appName)
+                    .font(.system(size: 15, weight: .bold))
             }
 
             Spacer()
@@ -800,22 +795,10 @@ struct SettingsView: View {
     private var generalTab: some View {
         VStack(spacing: 14) {
             SettingsCard(title: "启动与系统集成", icon: "power", iconColor: Color(red: 0.18, green: 0.42, blue: 0.90)) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("登录 macOS 时自动启动 \(ClioConstants.appName)")
-                            .font(.system(size: 13, weight: .medium))
-                        Text("登录后即可按 \(viewModel.toggleShelfHotKey.displayString) 呼出剪贴板面板")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Toggle("", isOn: Binding(
-                        get: { viewModel.launchAtLogin },
-                        set: { viewModel.toggleLaunchAtLogin($0) }
-                    ))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                }
+                settingsToggle("登录时自动启动", isOn: Binding(
+                    get: { viewModel.launchAtLogin },
+                    set: { viewModel.toggleLaunchAtLogin($0) }
+                ))
 
                 if let msg = viewModel.loginItemMessage {
                     Text(msg)
@@ -825,19 +808,12 @@ struct SettingsView: View {
 
                 Divider().opacity(0.4)
 
-                Toggle(isOn: $viewModel.showMenuBarIcon) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("在菜单栏显示 \(ClioConstants.appName) 图标")
-                            .font(.system(size: 13, weight: .medium))
-                        Text("隐藏后可按 \(viewModel.toggleShelfHotKey.displayString) 呼出面板，再从「更多」打开偏好设置。")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                generalToggle("显示菜单栏图标", isOn: $viewModel.showMenuBarIcon)
+                if !viewModel.showMenuBarIcon {
+                    Text("按 \(viewModel.toggleShelfHotKey.displayString) 呼出面板，从「更多」打开偏好设置。")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
                 }
-                .toggleStyle(.switch)
-                .accessibilityLabel("在菜单栏显示 \(ClioConstants.appName) 图标")
-                .onChange(of: viewModel.showMenuBarIcon) { _, _ in viewModel.saveGeneralSettings() }
 
                 if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
                     Divider().opacity(0.4)
@@ -915,20 +891,7 @@ struct SettingsView: View {
                 .pickerStyle(.segmented)
                 .onChange(of: viewModel.defaultPasteAction) { _, _ in viewModel.saveGeneralSettings() }
                 Divider().opacity(0.4)
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("粘贴历史条目后移至最前")
-                            .font(.system(size: 13, weight: .medium))
-                        Text("高频使用的条目会自动浮到列表开头")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Toggle("", isOn: $viewModel.moveToTopOnPaste)
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                        .onChange(of: viewModel.moveToTopOnPaste) { _, _ in viewModel.saveGeneralSettings() }
-                }
+                generalToggle("粘贴后将条目移至最前", isOn: $viewModel.moveToTopOnPaste)
 
                 Divider().opacity(0.4)
 
@@ -992,14 +955,18 @@ struct SettingsView: View {
         }
     }
 
-    private func generalToggle(_ title: String, isOn: Binding<Bool>) -> some View {
+    private func settingsToggle(_ title: String, isOn: Binding<Bool>) -> some View {
         Toggle(isOn: isOn) {
             Text(title)
                 .font(.system(size: 13, weight: .medium))
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .toggleStyle(.switch)
-        .onChange(of: isOn.wrappedValue) { _, _ in viewModel.saveGeneralSettings() }
+    }
+
+    private func generalToggle(_ title: String, isOn: Binding<Bool>) -> some View {
+        settingsToggle(title, isOn: isOn)
+            .onChange(of: isOn.wrappedValue) { _, _ in viewModel.saveGeneralSettings() }
     }
 
     // MARK: 1.5 Deduplication Tab
@@ -1035,42 +1002,34 @@ struct SettingsView: View {
 
             SettingsCard(title: "实时去重策略", icon: "slider.horizontal.3", iconColor: Color(red: 0.05, green: 0.65, blue: 0.91)) {
                 HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("发现重复内容时")
-                            .font(.system(size: 13, weight: .medium))
-                        Text(viewModel.dedupStrategy.summary)
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
-                    }
+                    Text("发现重复内容时")
+                        .font(.system(size: 13, weight: .medium))
                     Spacer()
-                    Picker("", selection: $viewModel.dedupStrategy) {
+                    Picker("发现重复内容时", selection: $viewModel.dedupStrategy) {
                         ForEach(DeduplicationStrategy.allCases, id: \.self) { strategy in
                             Text(strategy.displayName).tag(strategy)
                         }
                     }
                     .labelsHidden()
                     .frame(width: 170)
+                    .help(viewModel.dedupStrategy.summary)
                     .onChange(of: viewModel.dedupStrategy) { _, _ in viewModel.saveDeduplicationSettings() }
                 }
 
                 Divider().opacity(0.4)
 
                 HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("去重比对范围")
-                            .font(.system(size: 13, weight: .medium))
-                        Text(viewModel.dedupScope.summary)
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
-                    }
+                    Text("比对范围")
+                        .font(.system(size: 13, weight: .medium))
                     Spacer()
-                    Picker("", selection: $viewModel.dedupScope) {
+                    Picker("比对范围", selection: $viewModel.dedupScope) {
                         ForEach(DeduplicationScope.allCases, id: \.self) { scope in
                             Text(scope.displayName).tag(scope)
                         }
                     }
                     .labelsHidden()
                     .frame(width: 170)
+                    .help(viewModel.dedupScope.summary)
                     .disabled(!isEnabled)
                     .onChange(of: viewModel.dedupScope) { _, _ in viewModel.saveDeduplicationSettings() }
                 }
@@ -1078,37 +1037,19 @@ struct SettingsView: View {
             }
 
             SettingsCard(title: "智能匹配规则", icon: "wand.and.stars", iconColor: Color(red: 0.49, green: 0.23, blue: 0.93)) {
-                dedupRuleToggle(
-                    title: "跨格式文本去重",
-                    subtitle: "同一段文字的纯文本、RTF、HTML、代码视为同一条目",
-                    isOn: $viewModel.mergeAcrossTextFormats
-                )
+                dedupRuleToggle("跨格式匹配相同文本", isOn: $viewModel.mergeAcrossTextFormats)
+                    .help("包括纯文本、RTF、HTML 和代码")
                 Divider().opacity(0.35)
-                dedupRuleToggle(
-                    title: "跨格式合并时保留更丰富格式",
-                    subtitle: "纯文本与富文本合并时自动保留带样式的 RTF / HTML 版本",
-                    isOn: $viewModel.keepRicherFormatOnMerge
-                )
-                .disabled(!viewModel.mergeAcrossTextFormats)
-                .opacity(viewModel.mergeAcrossTextFormats ? 1.0 : 0.5)
+                dedupRuleToggle("合并时优先保留富文本", isOn: $viewModel.keepRicherFormatOnMerge)
+                    .padding(.leading, 20)
+                    .disabled(!viewModel.mergeAcrossTextFormats)
                 Divider().opacity(0.35)
-                dedupRuleToggle(
-                    title: "忽略首尾空白与换行符差异",
-                    subtitle: "自动归一化 \\r\\n 与首尾多余空格、空行",
-                    isOn: $viewModel.ignoreWhitespaceDifferences
-                )
+                dedupRuleToggle("忽略首尾空白与换行符差异", isOn: $viewModel.ignoreWhitespaceDifferences)
                 Divider().opacity(0.35)
-                dedupRuleToggle(
-                    title: "URL 与色值语义归一化",
-                    subtitle: "如 #fff 与 #FFFFFF / rgb(255,255,255)、链接末尾斜杠视为相同",
-                    isOn: $viewModel.normalizeURLsAndColors
-                )
+                dedupRuleToggle("忽略链接和色值的格式差异", isOn: $viewModel.normalizeURLsAndColors)
+                    .help("忽略链接末尾的斜杠，将 #fff 和 rgb(255,255,255) 视为同一颜色")
                 Divider().opacity(0.35)
-                dedupRuleToggle(
-                    title: "图片按像素内容去重",
-                    subtitle: "识别同一张图在 PNG / TIFF / JPEG 不同编码下的重复复制",
-                    isOn: $viewModel.deduplicateImagesByPixels
-                )
+                dedupRuleToggle("按像素匹配图片", isOn: $viewModel.deduplicateImagesByPixels)
 
                 HStack {
                     Spacer()
@@ -1124,7 +1065,7 @@ struct SettingsView: View {
 
             SettingsCard(title: "历史重复管理", icon: "tray.2.fill", iconColor: Color(red: 0.98, green: 0.45, blue: 0.09)) {
                 HStack(spacing: 10) {
-                    Text("按当前匹配规则扫描历史库中的重复条目，合并时自动保留 Pinboard 归属与 OCR/标题。")
+                    Text("合并时保留看板归属、识别文字和标题。")
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -1134,7 +1075,7 @@ struct SettingsView: View {
                     .controlSize(.small)
                     .disabled(viewModel.isScanningDuplicates)
 
-                    Button("一键合并全部") {
+                    Button("合并全部") {
                         viewModel.mergeAllDuplicates()
                     }
                     .buttonStyle(.borderedProminent)
@@ -1160,7 +1101,7 @@ struct SettingsView: View {
                             }
                         }
                         if groups.count > 30 {
-                            Text("还有 \(groups.count - 30) 组重复记录，点击「一键合并全部」可一次处理。")
+                            Text("还有 \(groups.count - 30) 组未显示，「合并全部」也会处理这些记录。")
                                 .font(.system(size: 11))
                                 .foregroundStyle(.secondary)
                                 .padding(.vertical, 8)
@@ -1174,7 +1115,7 @@ struct SettingsView: View {
                     HStack(spacing: 8) {
                         Image(systemName: "checkmark.circle.fill")
                             .foregroundStyle(.green)
-                        Text("当前历史库非常整洁，未发现符合当前规则的重复记录。")
+                        Text("未发现重复条目")
                             .font(.system(size: 12))
                             .foregroundStyle(.secondary)
                     }
@@ -1196,21 +1137,9 @@ struct SettingsView: View {
         }
     }
 
-    private func dedupRuleToggle(title: String, subtitle: String, isOn: Binding<Bool>) -> some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.system(size: 13, weight: .medium))
-                Text(subtitle)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-            Toggle("", isOn: isOn)
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .onChange(of: isOn.wrappedValue) { _, _ in viewModel.saveDeduplicationSettings() }
-        }
+    private func dedupRuleToggle(_ title: String, isOn: Binding<Bool>) -> some View {
+        settingsToggle(title, isOn: isOn)
+            .onChange(of: isOn.wrappedValue) { _, _ in viewModel.saveDeduplicationSettings() }
     }
 
     private func duplicateGroupRow(_ group: DuplicateGroup) -> some View {
@@ -1273,13 +1202,8 @@ struct SettingsView: View {
         VStack(spacing: 14) {
             SettingsCard(title: "全局唤起快捷键", icon: "keyboard.fill", iconColor: Color(red: 0.49, green: 0.23, blue: 0.93)) {
                 HStack(alignment: .center) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("呼出 / 收起 \(ClioConstants.appName) 悬浮条")
-                            .font(.system(size: 13.5, weight: .semibold))
-                        Text("在任意应用中按下此组合键即可唤起剪贴板，修改后立即生效")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
-                    }
+                    Text("显示或隐藏剪贴板面板")
+                        .font(.system(size: 13.5, weight: .semibold))
                     Spacer(minLength: 12)
                     HotKeyRecorderButton(viewModel: viewModel)
                 }
@@ -1429,12 +1353,8 @@ struct SettingsView: View {
                 Text(error).foregroundStyle(.red)
             } else if let s = viewModel.stats {
                 SettingsCard(title: "磁盘占用 · \(formatBytes(s.totalBytes))", icon: "internaldrive.fill") {
-                    HStack {
-                        Text("\(s.itemCount) 条记录 · \(s.pinboardCount) 个看板")
-                        Spacer()
-                        Text("按已分配空间统计，共享文件只计一次")
-                    }
-                    .foregroundStyle(.secondary)
+                    Text("\(s.itemCount) 条记录 · \(s.pinboardCount) 个看板")
+                        .foregroundStyle(.secondary)
                     HStack(alignment: .top, spacing: 32) {
                         VStack(spacing: 8) {
                             storageRow("主库（含内联内容和索引）", s.mainBytes)
@@ -1448,8 +1368,7 @@ struct SettingsView: View {
                             storageRow("其他独立文件", s.otherBytes)
                         }
                     }
-                    Text("同一文件被多类内容引用，或没有记录引用时，计入其他独立文件。")
-                        .foregroundStyle(.secondary)
+                    .help("按已分配空间统计，共享文件只计一次。多类内容共用或未被引用的文件计入其他独立文件。")
                 }
                 .font(.system(size: 12))
             } else {
@@ -1466,7 +1385,7 @@ struct SettingsView: View {
             }
 
             SettingsCard(title: "本地备份与迁移", icon: "externaldrive.badge.timemachine", iconColor: Color(red: 0.18, green: 0.42, blue: 0.90)) {
-                Text("导出完整 SQLite 数据库、大文件 Blobs 与缩略图为 `.zip` 归档；导入时采用非破坏性合并，不会覆盖现有数据。")
+                Text("导入会合并记录，保留现有数据。")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                 HStack(spacing: 10) {
